@@ -193,6 +193,7 @@ private slots:
     void testCommandStatusDotShownWhenCommandFinishesInBackgroundTab();
     void testCommandStatusDotNotShownForInactivePaneInCurrentTab();
     void testProgramStatusDotShownForBackgroundTab();
+    void testTabSwitchAcknowledgesProgramStatusInEveryPane();
     void testPaneActivationDoesNotClearCommandState();
     void testQuakeWindowUsesTopScreenGeometry();
     void testQuakeWindowPresentationFlags();
@@ -3790,10 +3791,57 @@ void TestMainWindow::testProgramStatusDotShownForBackgroundTab() {
     }
     QTRY_COMPARE_WITH_TIMEOUT(currentPane(window), backgroundPane, 1000);
     QTRY_VERIFY_WITH_TIMEOUT(visibleStatusDotTones(verticalSidebar).isEmpty(), 1000);
+    // Switching to the tab is enough; it must not wait for a focus event,
+    // which never arrives while the window is inactive or the overview is up.
+    QVERIFY(backgroundTerminal->programStatuses().isEmpty());
 
-    window.activateWindow();
-    backgroundTerminal->setFocus();
-    QTRY_VERIFY_WITH_TIMEOUT(backgroundTerminal->programStatuses().isEmpty(), 1000);
+    // Leaving the tab again must not bring the finished dot back.
+    QVERIFY(QMetaObject::invokeMethod(&window, "onTabAddRequested", Qt::DirectConnection));
+    QVERIFY(waitForTabCount(tabs, 3));
+    QCoreApplication::processEvents();
+    QVERIFY(visibleStatusDotTones(verticalSidebar).isEmpty());
+}
+
+void TestMainWindow::testTabSwitchAcknowledgesProgramStatusInEveryPane() {
+    AppSettings::instance()->setVerticalTabsEnabled(true);
+
+    MainWindow window;
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+    auto *agentPane = currentPane(window);
+    QVERIFY(agentPane);
+    auto *agentTerminal = agentPane->currentTerminal();
+    QVERIFY(agentTerminal);
+    QTRY_VERIFY_WITH_TIMEOUT(!agentTerminal->visibleText().trimmed().isEmpty(), 5000);
+    agentPane->splitCurrent(Qt::Vertical);
+    QCoreApplication::processEvents();
+    QVERIFY(agentPane->currentTerminal() != agentTerminal);
+
+    auto *tabs = tabBar(window);
+    QVERIFY(tabs);
+    QVERIFY(QMetaObject::invokeMethod(&window, "onTabAddRequested", Qt::DirectConnection));
+    QVERIFY(waitForTabCount(tabs, 2));
+
+    const QByteArray reports = "\033]7501;state=done:app=claude\033\\"
+                               "\033]7501;state=working:id=subagent:app=claude\033\\";
+    QVERIFY(QMetaObject::invokeMethod(agentTerminal, "onPtyDataReceived", Qt::DirectConnection,
+                                      Q_ARG(QByteArray, reports)));
+    QTRY_COMPARE_WITH_TIMEOUT(agentTerminal->programStatuses().size(), 2, 1000);
+
+    // The finished agent runs in the pane that does not take focus, yet
+    // switching to its tab shows it, so the record is acknowledged. Work
+    // still in progress is not a result and must survive.
+    const int agentStackIndex = window.findChild<QStackedWidget *>()->indexOf(agentPane);
+    for (int i = 0; i < tabs->count(); ++i) {
+        if (tabs->tabData(i).toInt() == agentStackIndex)
+            tabs->setCurrentIndex(i);
+    }
+    QTRY_COMPARE_WITH_TIMEOUT(currentPane(window), agentPane, 1000);
+    const QList<ProgramStatus> remaining = agentTerminal->programStatuses();
+    QCOMPARE(remaining.size(), 1);
+    QCOMPARE(remaining.first().id, QStringLiteral("subagent"));
+    QCOMPARE(remaining.first().state, ProgramStatus::State::Working);
 }
 
 void TestMainWindow::testCommandStatusDotNotShownForInactivePaneInCurrentTab() {

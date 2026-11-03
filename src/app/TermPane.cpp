@@ -408,6 +408,11 @@ int TermPane::runningTerminalCount() const {
     return count;
 }
 
+void TermPane::acknowledgeProgramStatuses() {
+    for (auto *term : findChildren<TerminalWidget *>())
+        term->acknowledgeProgramStatuses();
+}
+
 TerminalWidget *TermPane::currentTerminal() const {
     return m_currentTerm;
 }

@@ -43,6 +43,9 @@ public:
     QUuid activePaneId() const;
     bool focusPane(const QUuid &paneId);
     int runningTerminalCount() const;
+    // Drops done and error program status records in every terminal, once
+    // the pane is shown to the user.
+    void acknowledgeProgramStatuses();
 
     TerminalWidget *currentTerminal() const;
     void splitCurrent(Qt::Orientation orientation);

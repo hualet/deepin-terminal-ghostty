@@ -765,6 +765,9 @@ void MainWindow::onTabCurrentChanged(int index) {
     }
 
     m_tabs[index].hasPendingCommandResult = false;
+    // Showing the tab is what makes finished records seen; terminal focus
+    // does not reach unfocused splits, an inactive window, or the overview.
+    pane->acknowledgeProgramStatuses();
     if (m_tabBar->tabData(index).toInt() != stackIndex)
         m_tabBar->setTabData(index, stackIndex);
     m_stackWidget->setCurrentIndex(stackIndex);
