@@ -1002,6 +1002,13 @@ void updateSectionHeader(ClickableSection *section, const VerticalTabSidebar::Ta
     const bool wasCurrent = section->property("isCurrent").toBool();
     section->setProperty("isCurrent", tab.isCurrent);
     if (wasCurrent != tab.isCurrent) {
+        // Style rules of the tab's own widgets key on isCurrent as well, and
+        // only pick up the new value once they are polished again.
+        for (auto *widget : section->findChildren<QWidget *>()) {
+            widget->style()->unpolish(widget);
+            widget->style()->polish(widget);
+            widget->update();
+        }
         section->style()->unpolish(section);
         section->style()->polish(section);
     }

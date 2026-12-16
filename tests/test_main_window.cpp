@@ -143,6 +143,7 @@ private slots:
     void testActivePaneTitleUpdatesTabAndWindowTitles();
     void testSidebarExpansionSurvivesModeSwitch();
     void testUnusedTitlebarWidgetDoesNotCoverTitlebar();
+    void testVerticalSidebarBadgeTintFollowsCurrentTab();
     void testHorizontalTitlebarTabsSurviveModeSwitch();
     void testHorizontalTitlebarTabsDoNotCoverMenuButton();
     void testHorizontalTabBarAllowsDragging();
@@ -328,6 +329,12 @@ QAccessible::Role accessibleRole(QObject *object) {
     if (!iface)
         return QAccessible::NoRole;
     return iface->role();
+}
+// Color of the ring around a tab's badge icon. It follows the style rule of
+// the tab, which depends on whether the tab is current.
+QColor badgeTint(QWidget *section) {
+    auto *badge = section->findChild<QLabel *>(QStringLiteral("verticalTabBadge"));
+    return badge ? badge->grab().toImage().pixelColor(1, 12) : QColor();
 }
 
 struct ShortcutViewerCapture {
@@ -2180,6 +2187,42 @@ void TestMainWindow::testUnusedTitlebarWidgetDoesNotCoverTitlebar() {
     verticalAction->setChecked(true);
     QTRY_VERIFY(compactTitlebar->isVisible());
     QVERIFY(!tabTitlebar->isVisible());
+}
+
+void TestMainWindow::testVerticalSidebarBadgeTintFollowsCurrentTab() {
+    VerticalTabSidebar verticalSidebar;
+
+    VerticalTabSidebar::TabItem first;
+    first.id = 1;
+    first.title = QStringLiteral("One");
+    first.isCurrent = true;
+    VerticalTabSidebar::TabItem second;
+    second.id = 2;
+    second.title = QStringLiteral("Two");
+
+    verticalSidebar.setItems({first, second});
+    verticalSidebar.resize(240, 300);
+    verticalSidebar.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&verticalSidebar));
+
+    QWidget *firstSection = verticalTabSection(&verticalSidebar, 1);
+    QWidget *secondSection = verticalTabSection(&verticalSidebar, 2);
+    QVERIFY(firstSection);
+    QVERIFY(secondSection);
+
+    // The ring of the current tab is tinted. Its style rule depends on the
+    // tab, so the tint has to move with the current tab instead of staying
+    // on the tab that lost it.
+    const QColor plainTint = badgeTint(secondSection);
+    QVERIFY(badgeTint(firstSection) != plainTint);
+
+    // Checked without processing events: a pending font or palette change
+    // makes the sidebar apply its stylesheet again, which hides a stale rule.
+    first.isCurrent = false;
+    second.isCurrent = true;
+    verticalSidebar.setItems({first, second});
+    QCOMPARE(badgeTint(firstSection), plainTint);
+    QVERIFY(badgeTint(secondSection) != plainTint);
 }
 
 void TestMainWindow::testHorizontalTitlebarTabsSurviveModeSwitch() {
