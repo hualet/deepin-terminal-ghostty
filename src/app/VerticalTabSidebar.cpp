@@ -41,6 +41,13 @@ constexpr int kStatusDotSize = 8;
 constexpr int kTabCloseButtonSize = 20;
 constexpr int kTabCloseIconSize = 16;
 constexpr int kReflowAnimationDurationMs = 120;
+// Horizontal padding around a tab icon; collapsedWidth() is derived from
+// these together with the badge size.
+constexpr int kContentMargin = 6;
+constexpr int kSectionHorizontalMargin = 4;
+constexpr int kHeaderHorizontalPadding = 6;
+// How far the status dot of a collapsed tab hangs over the badge corner.
+constexpr int kStatusDotOverlap = 2;
 
 QPushButton *createButton(const QString &objectName, const QString &text, QWidget *parent) {
     auto *button = new QPushButton(parent);
@@ -254,6 +261,71 @@ QLabel *createCommandStatusDot(QWidget *parent, StatusDotTone tone) {
     return dot;
 }
 
+// The pane a tab's own badge and status dot stand for. That is the only pane,
+// or for a multi-pane tab shown as a single icon the active one: its pane rows
+// are hidden, and the tab title already follows the active pane.
+const TermPane::PaneInfo *tabBadgePane(const QList<TermPane::PaneInfo> &panes) {
+    if (panes.size() <= 1)
+        return panes.isEmpty() ? nullptr : &panes.first();
+
+    for (const auto &pane : panes) {
+        if (pane.isActive)
+            return &pane;
+    }
+    return &panes.first();
+}
+
+// A collapsed tab shows its badge on the icon-only tab button, which has no
+// layout: the badge is centered and the status dot pinned to its corner.
+void positionCollapsedBadge(QWidget *button) {
+    auto *badge = button->findChild<QLabel *>(QStringLiteral("verticalTabBadge"), Qt::FindDirectChildrenOnly);
+    if (!badge)
+        return;
+
+    badge->move((button->width() - badge->width()) / 2, (button->height() - badge->height()) / 2);
+
+    auto *dot = badge->findChild<QLabel *>(QStringLiteral("commandStatusDot"), Qt::FindDirectChildrenOnly);
+    if (!dot)
+        return;
+
+    dot->move(badge->width() - dot->width() + kStatusDotOverlap, badge->height() - dot->height() + kStatusDotOverlap);
+}
+
+// Switches a tab header between its full row and the icon-only tile. The
+// widgets are reused, so state updates keep finding them by name.
+void applySectionMode(ClickableSection *section, bool collapsed) {
+    section->setProperty("collapsed", collapsed);
+
+    auto *header = section->findChild<QWidget *>(QStringLiteral("verticalTabHeader"), Qt::FindDirectChildrenOnly);
+    auto *layout = header ? qobject_cast<QHBoxLayout *>(header->layout()) : nullptr;
+    if (!layout)
+        return;
+
+    auto *badge = header->findChild<QLabel *>(QStringLiteral("verticalTabBadge"));
+    auto *dot = header->findChild<QLabel *>(QStringLiteral("commandStatusDot"));
+    auto *button = header->findChild<QPushButton *>(QStringLiteral("verticalTabButton"));
+    auto *closeButton = header->findChild<QToolButton *>(QStringLiteral("verticalTabCloseButton"));
+    if (!badge || !dot || !button || !closeButton)
+        return;
+
+    if (collapsed) {
+        layout->removeWidget(dot);
+        dot->setParent(badge);
+        layout->removeWidget(badge);
+        badge->setParent(button);
+        // Without text the button has to claim the badge's room itself.
+        button->setMinimumSize(kProcessBadgeSize, kProcessBadgeSize);
+        positionCollapsedBadge(button);
+        return;
+    }
+
+    dot->setParent(header);
+    layout->insertWidget(layout->indexOf(closeButton), dot, 0, Qt::AlignVCenter);
+    badge->setParent(header);
+    layout->insertWidget(layout->indexOf(button), badge, 0, Qt::AlignVCenter);
+    button->setMinimumSize(0, 0);
+}
+
 } // namespace
 
 bool ClickableSection::eventFilter(QObject *watched, QEvent *event) {
@@ -285,6 +357,11 @@ bool ClickableSection::eventFilter(QObject *watched, QEvent *event) {
             }
             return forwarded.isAccepted();
         }
+        case QEvent::Resize:
+            // Collapsed tabs place their badge by hand instead of via a layout.
+            if (sidebar && sidebar->isCollapsed() && widget->objectName() == QStringLiteral("verticalTabButton"))
+                positionCollapsedBadge(widget);
+            break;
         default:
             break;
     }
@@ -371,7 +448,7 @@ VerticalTabSidebar::VerticalTabSidebar(QWidget *parent) : QWidget(parent) {
     content->setObjectName(QStringLiteral("verticalTabSidebarContent"));
     allowHorizontalShrink(content);
     m_layout = new QVBoxLayout(content);
-    m_layout->setContentsMargins(6, 6, 6, 6);
+    m_layout->setContentsMargins(kContentMargin, kContentMargin, kContentMargin, kContentMargin);
     m_layout->setSpacing(4);
     m_layout->addStretch(1);
 
@@ -775,6 +852,10 @@ void VerticalTabSidebar::updateButtonElisions() {
         const QString fullText = btn->property("_fullText").toString();
         if (fullText.isEmpty())
             continue;
+        // A collapsed tab is icon-only; updateSectionHeader() clears its text.
+        if (m_collapsed && btn->objectName() == QStringLiteral("verticalTabButton"))
+            continue;
+
         QFontMetrics fm(btn->font());
         int pad = 2;
         const int available = qMax(btn->width() - pad, 20);
@@ -806,15 +887,19 @@ void VerticalTabSidebar::resizeEvent(QResizeEvent *event) {
 
 void removeOldPaneList(ClickableSection *section) {
     auto oldList = section->findChildren<QWidget *>(QStringLiteral("verticalPaneList"), Qt::FindDirectChildrenOnly);
-    for (auto *w : oldList)
+    for (auto *w : oldList) {
+        // Hide at once; deleteLater() only takes effect on the next loop.
+        w->hide();
         w->deleteLater();
+    }
 }
 
-void buildPaneList(ClickableSection *section, const VerticalTabSidebar::TabItem &tab) {
+void buildPaneList(ClickableSection *section, const VerticalTabSidebar::TabItem &tab, bool collapsed) {
     removeOldPaneList(section);
 
     const bool isMultiPane = tab.panes.size() > 1;
-    if (!tab.expanded || !isMultiPane)
+    // A collapsed sidebar is only wide enough for the tab icons.
+    if (!tab.expanded || !isMultiPane || collapsed)
         return;
 
     auto *paneList = new QWidget(section);
@@ -892,7 +977,7 @@ ClickableSection *buildSection(VerticalTabSidebar *sidebar, const VerticalTabSid
     allowHorizontalShrink(section);
 
     auto *sectionLayout = new QVBoxLayout(section);
-    sectionLayout->setContentsMargins(4, 2, 4, 2);
+    sectionLayout->setContentsMargins(kSectionHorizontalMargin, 2, kSectionHorizontalMargin, 2);
     sectionLayout->setSpacing(2);
 
     auto *header = new QWidget(section);
@@ -903,50 +988,32 @@ ClickableSection *buildSection(VerticalTabSidebar *sidebar, const VerticalTabSid
     header->installEventFilter(section);
 
     auto *headerLayout = new QHBoxLayout(header);
-    headerLayout->setContentsMargins(6, 4, 6, 4);
+    headerLayout->setContentsMargins(kHeaderHorizontalPadding, 4, kHeaderHorizontalPadding, 4);
     headerLayout->setSpacing(6);
-
-    const int paneCount = tab.panes.size();
-    const bool isMultiPane = paneCount > 1;
 
     auto *expandButton = new QToolButton(section);
     expandButton->setObjectName(QStringLiteral("verticalTabExpandButton"));
-    expandButton->setAccessibleName(tab.expanded ? VerticalTabSidebar::tr("Collapse panes for terminal tab")
-                                                 : VerticalTabSidebar::tr("Expand panes for terminal tab"));
+    expandButton->setAccessibleName(VerticalTabSidebar::tr("Expand panes for terminal tab"));
     expandButton->setAccessibleDescription(VerticalTabSidebar::tr("Show or hide the pane list for this terminal tab."));
     expandButton->setToolButtonStyle(Qt::ToolButtonIconOnly);
-    expandButton->setArrowType(tab.expanded ? Qt::DownArrow : Qt::RightArrow);
     expandButton->setAutoRaise(true);
     expandButton->setFixedSize(16, 16);
     expandButton->setProperty("tabId", tab.id);
-    expandButton->setProperty("expanded", tab.expanded);
-    expandButton->setVisible(isMultiPane);
     QObject::connect(expandButton, &QToolButton::clicked, sidebar,
                      [sidebar, tab]() { Q_EMIT sidebar->tabExpansionToggled(tab.id); });
 
-    auto *tabBadge =
-        createProcessBadge(QStringLiteral("verticalTabBadge"), header,
-                           isMultiPane ? QString() : (paneCount == 1 ? tab.panes.first().iconName : QString()),
-                           tab.isCurrent ? QStringLiteral("bright") : QStringLiteral("muted"));
-    tabBadge->setVisible(!isMultiPane);
+    auto *tabBadge = createProcessBadge(QStringLiteral("verticalTabBadge"), header, QString(),
+                                        tab.isCurrent ? QStringLiteral("bright") : QStringLiteral("muted"));
     tabBadge->setAttribute(Qt::WA_TransparentForMouseEvents, true);
 
-    StatusDotTone tabTone = StatusDotTone::Hidden;
-    if (paneCount == 1)
-        tabTone = statusDotTone(tab.panes.first().commandState, tab.panes.first().programStatus, tab.isCurrent,
-                                tab.hasPendingCommandResult);
-    auto *tabStatusDot = createCommandStatusDot(header, tabTone);
-    if (isMultiPane)
-        tabStatusDot->setVisible(false);
+    auto *tabStatusDot = createCommandStatusDot(header, StatusDotTone::Hidden);
     tabStatusDot->setAttribute(Qt::WA_TransparentForMouseEvents, true);
 
     auto *tabButton = createButton(QStringLiteral("verticalTabButton"), tab.title, header);
     tabButton->setAccessibleName(VerticalTabSidebar::tr("Terminal tab: %1").arg(tab.title));
     tabButton->setAccessibleDescription(VerticalTabSidebar::tr("Activate this terminal tab."));
     tabButton->setCheckable(true);
-    tabButton->setChecked(tab.isCurrent);
     tabButton->setProperty("tabId", tab.id);
-    tabButton->setProperty("active", tab.isCurrent);
     tabButton->installEventFilter(section);
     QObject::connect(tabButton, &QPushButton::clicked, sidebar,
                      [sidebar, tab]() { Q_EMIT sidebar->tabActivated(tab.id); });
@@ -961,7 +1028,6 @@ ClickableSection *buildSection(VerticalTabSidebar *sidebar, const VerticalTabSid
     closeButton->setAutoRaise(true);
     closeButton->setFixedSize(kTabCloseButtonSize, kTabCloseButtonSize);
     closeButton->setProperty("tabId", tab.id);
-    closeButton->setVisible(tab.isCurrent);
     QObject::connect(closeButton, &QToolButton::clicked, sidebar,
                      [sidebar, tab]() { Q_EMIT sidebar->tabCloseRequested(tab.id); });
 
@@ -973,12 +1039,13 @@ ClickableSection *buildSection(VerticalTabSidebar *sidebar, const VerticalTabSid
 
     sectionLayout->addWidget(header);
 
-    buildPaneList(section, tab);
+    buildPaneList(section, tab, sidebar->isCollapsed());
 
     return section;
 }
 
-QByteArray paneListFingerprint(const QList<TermPane::PaneInfo> &panes, bool expanded, bool isCurrent, bool hasPending) {
+QByteArray paneListFingerprint(const QList<TermPane::PaneInfo> &panes, bool expanded, bool isCurrent, bool hasPending,
+                               bool collapsed) {
     QByteArray fp;
     fp.reserve(panes.size() * 64);
     for (const auto &p : panes) {
@@ -992,12 +1059,15 @@ QByteArray paneListFingerprint(const QList<TermPane::PaneInfo> &panes, bool expa
     fp.append(static_cast<char>(expanded ? 1 : 0));
     fp.append(static_cast<char>(isCurrent ? 1 : 0));
     fp.append(static_cast<char>(hasPending ? 1 : 0));
+    fp.append(static_cast<char>(collapsed ? 1 : 0));
     return fp;
 }
 
 void updateSectionHeader(ClickableSection *section, const VerticalTabSidebar::TabItem &tab) {
-    const int paneCount = tab.panes.size();
-    const bool isMultiPane = paneCount > 1;
+    const bool isMultiPane = tab.panes.size() > 1;
+    const bool collapsed = section->sidebar && section->sidebar->isCollapsed();
+    if (section->property("collapsed").toBool() != collapsed)
+        applySectionMode(section, collapsed);
 
     const bool wasCurrent = section->property("isCurrent").toBool();
     section->setProperty("isCurrent", tab.isCurrent);
@@ -1023,28 +1093,34 @@ void updateSectionHeader(ClickableSection *section, const VerticalTabSidebar::Ta
         QAccessible::updateAccessibility(&nameEvent);
         btn->setArrowType(tab.expanded ? Qt::DownArrow : Qt::RightArrow);
         btn->setProperty("expanded", tab.expanded);
-        btn->setVisible(isMultiPane);
+        btn->setVisible(isMultiPane && !collapsed);
     }
+
+    // Expanded, a multi-pane tab lists its panes instead of showing a badge.
+    const bool hasBadge = tab.panes.size() <= 1 || collapsed;
+    const auto *badgePane = hasBadge ? tabBadgePane(tab.panes) : nullptr;
+    const QString iconName = badgePane ? badgePane->iconName : QString();
+    const QString badgeName = iconName.isEmpty() ? QStringLiteral("terminal") : resolveBadgeName(iconName);
 
     auto badges = section->findChildren<QLabel *>(QStringLiteral("verticalTabBadge"), Qt::FindChildrenRecursively);
     if (!badges.isEmpty()) {
         auto *badge = badges.first();
-        const QString iconName = isMultiPane ? QString() : (paneCount == 1 ? tab.panes.first().iconName : QString());
+        badge->setAccessibleName(QObject::tr("Process badge: %1").arg(badgeName));
         badge->setPixmap(cachedBadgePixmap(iconName));
         badge->setProperty("tone", tab.isCurrent ? QStringLiteral("bright") : QStringLiteral("muted"));
-        badge->setVisible(!isMultiPane);
+        badge->setVisible(hasBadge);
     }
+
+    StatusDotTone tabTone = StatusDotTone::Hidden;
+    if (badgePane)
+        tabTone = statusDotTone(badgePane->commandState, badgePane->programStatus, tab.isCurrent,
+                                tab.hasPendingCommandResult);
 
     auto dots = section->findChildren<QLabel *>(QStringLiteral("commandStatusDot"), Qt::FindChildrenRecursively);
     if (!dots.isEmpty()) {
         auto *dot = dots.first();
-        StatusDotTone tone = StatusDotTone::Hidden;
-        if (paneCount == 1)
-            tone = statusDotTone(tab.panes.first().commandState, tab.panes.first().programStatus, tab.isCurrent,
-                                 tab.hasPendingCommandResult);
-        applyStatusDotTone(dot, tone);
-        if (tone != StatusDotTone::Hidden)
-            dot->setVisible(!isMultiPane);
+        applyStatusDotTone(dot, tabTone);
+        dot->setVisible(tabTone != StatusDotTone::Hidden);
     }
 
     auto buttons =
@@ -1057,14 +1133,19 @@ void updateSectionHeader(ClickableSection *section, const VerticalTabSidebar::Ta
         btn->setProperty("_fullText", tab.title);
         btn->setChecked(tab.isCurrent);
         btn->setProperty("active", tab.isCurrent);
+        // The icon stands in for the title while collapsed; keep the title
+        // reachable as a tooltip.
+        btn->setToolTip(collapsed ? tab.title : QString());
+        if (collapsed)
+            btn->setText(QString());
     }
 
     auto closeButtons =
         section->findChildren<QToolButton *>(QStringLiteral("verticalTabCloseButton"), Qt::FindChildrenRecursively);
     if (!closeButtons.isEmpty()) {
         auto *btn = closeButtons.first();
-        btn->setVisible(tab.isCurrent);
         btn->setIcon(DStyle::standardIcon(section->style(), DStyle::SP_CloseButton));
+        btn->setVisible(tab.isCurrent && !collapsed);
     }
 }
 
@@ -1095,10 +1176,11 @@ void VerticalTabSidebar::rebuild() {
         if (existing) {
             updateSectionHeader(existing, tab);
 
-            QByteArray newFp = paneListFingerprint(tab.panes, tab.expanded, tab.isCurrent, tab.hasPendingCommandResult);
+            QByteArray newFp =
+                paneListFingerprint(tab.panes, tab.expanded, tab.isCurrent, tab.hasPendingCommandResult, m_collapsed);
             QByteArray oldFp = existing->property("_paneFp").toByteArray();
             if (newFp != oldFp) {
-                buildPaneList(existing, tab);
+                buildPaneList(existing, tab, m_collapsed);
                 existing->setProperty("_paneFp", newFp);
             }
 
@@ -1121,7 +1203,9 @@ void VerticalTabSidebar::rebuild() {
 
         } else {
             auto *section = buildSection(this, tab);
-            QByteArray fp = paneListFingerprint(tab.panes, tab.expanded, tab.isCurrent, tab.hasPendingCommandResult);
+            updateSectionHeader(section, tab);
+            QByteArray fp =
+                paneListFingerprint(tab.panes, tab.expanded, tab.isCurrent, tab.hasPendingCommandResult, m_collapsed);
             section->setProperty("_paneFp", fp);
             m_layout->insertWidget(i, section);
         }
@@ -1152,6 +1236,31 @@ void VerticalTabSidebar::setOpacity(qreal opacity) {
     m_opacity = opacity;
     setAttribute(Qt::WA_TranslucentBackground, m_opacity < 1.0);
     update();
+}
+
+void VerticalTabSidebar::setCollapsed(bool collapsed) {
+    if (m_collapsed == collapsed)
+        return;
+
+    m_collapsed = collapsed;
+    rebuild();
+}
+
+bool VerticalTabSidebar::isCollapsed() const {
+    return m_collapsed;
+}
+
+QSize VerticalTabSidebar::minimumSizeHint() const {
+    QSize size = QWidget::minimumSizeHint();
+    // The scroll area asks for room it never uses: the rail is exactly as
+    // wide as a tab tile, and the scroll bars overlay the content.
+    if (m_collapsed)
+        size.setWidth(collapsedWidth());
+    return size;
+}
+
+int VerticalTabSidebar::collapsedWidth() const {
+    return kProcessBadgeSize + 2 * (kContentMargin + kSectionHorizontalMargin + kHeaderHorizontalPadding);
 }
 
 void VerticalTabSidebar::paintEvent(QPaintEvent *) {

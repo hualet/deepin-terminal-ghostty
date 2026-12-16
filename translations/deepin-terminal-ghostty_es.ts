@@ -429,6 +429,14 @@
         <source>Workspace overview</source>
         <translation>Vista general del espacio de trabajo</translation>
     </message>
+    <message>
+        <source>Toggle sidebar</source>
+        <translation>Alternar barra lateral</translation>
+    </message>
+    <message>
+        <source>Expand or collapse the sidebar</source>
+        <translation>Expandir o contraer la barra lateral</translation>
+    </message>
 </context>
 <context>
     <name>QObject</name>

@@ -47,6 +47,13 @@ QString shortcutPath(Dtk::Core::DSettings *settings, const QString &name) {
     return QString("shortcuts.terminal.%1").arg(name);
 }
 
+QSettings stateSettings() {
+    return QSettings(
+        QString("%1/%2/%3-state.conf")
+            .arg(QStandardPaths::writableLocation(QStandardPaths::ConfigLocation), "deepin", "deepin-terminal-ghostty"),
+        QSettings::IniFormat);
+}
+
 } // namespace
 
 AppSettings *AppSettings::instance() {
@@ -237,29 +244,48 @@ QString AppSettings::remoteTabTitleFormat() const {
 }
 
 QSize AppSettings::windowSize() const {
-    QSettings s(QStandardPaths::writableLocation(QStandardPaths::ConfigLocation)
-                    + "/deepin/deepin-terminal-ghostty-state.conf",
-                QSettings::IniFormat);
+    QSettings s = stateSettings();
     int w = s.value("MainWindow/width", 0).toInt();
     int h = s.value("MainWindow/height", 0).toInt();
     return (w > 0 && h > 0) ? QSize(w, h) : QSize();
 }
 
-void AppSettings::saveWindowSize(const QSize &sz) {
-    if (!m_windowSizeTimer) {
-        m_windowSizeTimer = new QTimer(this);
-        m_windowSizeTimer->setSingleShot(true);
-        m_windowSizeTimer->setInterval(500);
-        connect(m_windowSizeTimer, &QTimer::timeout, this, [this]() {
-            QSettings s(QStandardPaths::writableLocation(QStandardPaths::ConfigLocation)
-                            + "/deepin/deepin-terminal-ghostty-state.conf",
-                        QSettings::IniFormat);
+bool AppSettings::sidebarCollapsed() const {
+    return stateSettings().value("MainWindow/sidebarCollapsed", false).toBool();
+}
+
+void AppSettings::saveSidebarCollapsed(bool collapsed) {
+    stateSettings().setValue("MainWindow/sidebarCollapsed", collapsed);
+}
+
+int AppSettings::sidebarWidth() const {
+    return stateSettings().value("MainWindow/sidebarWidth", 0).toInt();
+}
+
+QTimer *AppSettings::stateTimer() {
+    if (!m_stateTimer) {
+        m_stateTimer = new QTimer(this);
+        m_stateTimer->setSingleShot(true);
+        m_stateTimer->setInterval(500);
+        connect(m_stateTimer, &QTimer::timeout, this, [this]() {
+            QSettings s = stateSettings();
             s.setValue("MainWindow/width", m_pendingWindowSize.width());
             s.setValue("MainWindow/height", m_pendingWindowSize.height());
+            if (m_pendingSidebarWidth > 0)
+                s.setValue("MainWindow/sidebarWidth", m_pendingSidebarWidth);
         });
     }
+    return m_stateTimer;
+}
+
+void AppSettings::saveWindowSize(const QSize &sz) {
     m_pendingWindowSize = sz;
-    m_windowSizeTimer->start();
+    stateTimer()->start();
+}
+
+void AppSettings::saveSidebarWidth(int width) {
+    m_pendingSidebarWidth = width;
+    stateTimer()->start();
 }
 
 QKeySequence AppSettings::shortcut(const QString &name) const {

@@ -25,6 +25,11 @@ void clearVerticalTabsSetting() {
     QFile::remove(settingsStorePath());
 }
 
+QString windowStateStorePath() {
+    return QString("%1/%2/%3-state.conf")
+        .arg(QStandardPaths::writableLocation(QStandardPaths::ConfigLocation), "deepin", "deepin-terminal-ghostty");
+}
+
 QJsonObject findOptionByKey(const QJsonArray &groups, const QString &key) {
     for (const QJsonValue &groupValue : groups) {
         const QJsonObject group = groupValue.toObject();
@@ -338,6 +343,27 @@ private slots:
 
         auto *s2 = AppSettings::instance();
         QCOMPARE(s2->windowSize(), QSize(800, 600));
+    }
+
+    void testSidebarStateSaveAndLoad() {
+        QFile::remove(windowStateStorePath());
+
+        auto *s = AppSettings::instance();
+        QVERIFY(!s->sidebarCollapsed());
+        QCOMPARE(s->sidebarWidth(), 0);
+
+        s->saveSidebarWidth(260);
+        s->saveSidebarCollapsed(true);
+        QTest::qWait(600);
+
+        AppSettings::releaseInstance();
+        QCoreApplication::processEvents();
+
+        auto *s2 = AppSettings::instance();
+        QVERIFY(s2->sidebarCollapsed());
+        QCOMPARE(s2->sidebarWidth(), 260);
+
+        QFile::remove(windowStateStorePath());
     }
 };
 

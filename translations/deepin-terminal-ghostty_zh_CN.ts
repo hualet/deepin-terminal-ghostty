@@ -429,6 +429,14 @@
         <source>Workspace overview</source>
         <translation>工作区预览</translation>
     </message>
+    <message>
+        <source>Toggle sidebar</source>
+        <translation>切换侧边栏</translation>
+    </message>
+    <message>
+        <source>Expand or collapse the sidebar</source>
+        <translation>展开或收起侧边栏</translation>
+    </message>
 </context>
 <context>
     <name>QObject</name>

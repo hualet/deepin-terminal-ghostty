@@ -24,6 +24,7 @@
 #include <DApplication>
 #include <DDialog>
 #include <DGuiApplicationHelper>
+#include <DIconButton>
 #include <DSettings>
 #include <DSettingsOption>
 #include <DTabBar>
@@ -68,7 +69,8 @@ DWIDGET_USE_NAMESPACE
 
 namespace {
 void clearVerticalTabsSetting();
-}
+void clearWindowState();
+} // namespace
 
 class TestMainWindow : public QObject {
     Q_OBJECT
@@ -77,12 +79,14 @@ private slots:
     void initTestCase() {
         QStandardPaths::setTestModeEnabled(true);
         clearVerticalTabsSetting();
+        clearWindowState();
         m_originalPaletteType = DGuiApplicationHelper::instance()->paletteType();
     }
 
     void cleanup() {
         AppSettings::releaseInstance();
         clearVerticalTabsSetting();
+        clearWindowState();
         DGuiApplicationHelper::instance()->setPaletteType(m_originalPaletteType);
     }
 
@@ -144,6 +148,11 @@ private slots:
     void testSidebarExpansionSurvivesModeSwitch();
     void testUnusedTitlebarWidgetDoesNotCoverTitlebar();
     void testVerticalSidebarBadgeTintFollowsCurrentTab();
+    void testSidebarToggleFollowsDtkTitlebarDesign();
+    void testSidebarCollapseShrinksToIconRailAndRestoresWidth();
+    void testSidebarCollapsedTileKeepsStatusAndActivatesTab();
+    void testSidebarCollapsedStateSurvivesModeSwitchAndRestart();
+    void testSidebarCollapsedTabsStillDragToReorder();
     void testHorizontalTitlebarTabsSurviveModeSwitch();
     void testHorizontalTitlebarTabsDoNotCoverMenuButton();
     void testHorizontalTabBarAllowsDragging();
@@ -234,6 +243,15 @@ void clearVerticalTabsSetting() {
     QFile::remove(settingsStorePath());
 }
 
+QString windowStateStorePath() {
+    return QString("%1/%2/%3-state.conf")
+        .arg(QStandardPaths::writableLocation(QStandardPaths::ConfigLocation), "deepin", "deepin-terminal-ghostty");
+}
+
+void clearWindowState() {
+    QFile::remove(windowStateStorePath());
+}
+
 class ExposedTermPane : public TermPane {
 public:
     using TermPane::eventFilter;
@@ -286,6 +304,11 @@ DTitlebar *titlebar(MainWindow &window) {
     return window.findChild<DTitlebar *>();
 }
 
+DIconButton *sidebarToggle(MainWindow &window) {
+    auto *tb = titlebar(window);
+    return tb ? tb->findChild<DIconButton *>(QStringLiteral("sidebarToggleButton")) : nullptr;
+}
+
 QAction *findMenuActionByText(QMenu *menu, const QString &text) {
     if (!menu)
         return nullptr;
@@ -330,11 +353,29 @@ QAccessible::Role accessibleRole(QObject *object) {
         return QAccessible::NoRole;
     return iface->role();
 }
+
 // Color of the ring around a tab's badge icon. It follows the style rule of
 // the tab, which depends on whether the tab is current.
 QColor badgeTint(QWidget *section) {
     auto *badge = section->findChild<QLabel *>(QStringLiteral("verticalTabBadge"));
     return badge ? badge->grab().toImage().pixelColor(1, 12) : QColor();
+}
+
+// Largest channel difference from the background of a grabbed icon-only
+// widget: how readable its glyph is.
+int glyphContrast(QWidget *widget) {
+    const QImage image = widget->grab().toImage();
+    const QColor background = image.pixelColor(0, 0);
+    int contrast = 0;
+    for (int y = 0; y < image.height(); ++y) {
+        for (int x = 0; x < image.width(); ++x) {
+            const QColor color = image.pixelColor(x, y);
+            contrast = qMax(
+                contrast, qMax(qAbs(color.red() - background.red()),
+                               qMax(qAbs(color.green() - background.green()), qAbs(color.blue() - background.blue()))));
+        }
+    }
+    return contrast;
 }
 
 struct ShortcutViewerCapture {
@@ -2223,6 +2264,408 @@ void TestMainWindow::testVerticalSidebarBadgeTintFollowsCurrentTab() {
     verticalSidebar.setItems({first, second});
     QCOMPARE(badgeTint(firstSection), plainTint);
     QVERIFY(badgeTint(secondSection) != plainTint);
+}
+
+void TestMainWindow::testSidebarToggleFollowsDtkTitlebarDesign() {
+    AppSettings::instance()->setVerticalTabsEnabled(true);
+
+    MainWindow window;
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+    auto *tb = titlebar(window);
+    QVERIFY(tb);
+    auto *toggle = sidebarToggle(window);
+    QVERIFY(toggle);
+
+    // Like the DTK titlebar sidebar button: a flat checkable icon button
+    // that sits right after the application icon and is checked while the
+    // sidebar is expanded.
+    QVERIFY(toggle->isVisible());
+    QVERIFY(toggle->isFlat());
+    QVERIFY(toggle->isCheckable());
+    QVERIFY(toggle->isChecked());
+    QVERIFY(!toggle->dciIcon().isNull());
+    QCOMPARE(accessibleText(toggle, QAccessible::Name), QStringLiteral("Toggle sidebar"));
+    // Nothing is stacked on top of the toggle.
+    QCOMPARE(QApplication::widgetAt(toggle->mapToGlobal(toggle->rect().center())), toggle);
+
+    // The toggle sits right after the application icon. The icon is hidden
+    // in embed mode, which is what the offscreen platform gets.
+    QWidget *appIcon = nullptr;
+    for (auto *child : tb->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly)) {
+        if (accessibleText(child, QAccessible::Name) == QStringLiteral("DTitlebarIconLabel"))
+            appIcon = child;
+    }
+    QVERIFY(appIcon);
+    const int iconRight = appIcon->isVisible() ? appIcon->mapTo(tb, QPoint(0, 0)).x() + appIcon->width() : 0;
+    QVERIFY(toggle->mapTo(tb, QPoint(0, 0)).x() >= iconRight);
+    const QRect toggleRect(toggle->mapTo(tb, QPoint(0, 0)), toggle->size());
+    QVERIFY2(tb->rect().contains(toggleRect), qPrintable(QString::fromUtf8("%1x%2 at %3,%4 in %5x%6")
+                                                             .arg(toggleRect.width())
+                                                             .arg(toggleRect.height())
+                                                             .arg(toggleRect.x())
+                                                             .arg(toggleRect.y())
+                                                             .arg(tb->width())
+                                                             .arg(tb->height())));
+
+    // DTK would paint a checked flat icon button in the highlighted-text
+    // color, which vanishes on the titlebar. The glyph must stay readable
+    // whether the sidebar is expanded or collapsed.
+    QTRY_VERIFY(glyphContrast(toggle) > 64);
+
+    // The sidebar only exists in vertical mode, so the toggle follows it.
+    auto *verticalAction = window.findChild<QAction *>(QStringLiteral("verticalTabsAction"));
+    QVERIFY(verticalAction);
+    verticalAction->setChecked(false);
+    QTRY_VERIFY(!toggle->isVisible());
+    verticalAction->setChecked(true);
+    QTRY_VERIFY(toggle->isVisible());
+
+    QTest::mouseClick(toggle, Qt::LeftButton);
+    QVERIFY(!toggle->isChecked());
+    QVERIFY(sidebar(window)->isCollapsed());
+    QTRY_VERIFY(glyphContrast(toggle) > 64);
+
+    QTest::mouseClick(toggle, Qt::LeftButton);
+    QVERIFY(toggle->isChecked());
+    QVERIFY(!sidebar(window)->isCollapsed());
+    QTRY_VERIFY(glyphContrast(toggle) > 64);
+}
+
+void TestMainWindow::testSidebarCollapseShrinksToIconRailAndRestoresWidth() {
+    AppSettings::instance()->setVerticalTabsEnabled(true);
+
+    MainWindow window;
+    window.resize(960, 600);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+    auto *verticalSidebar = sidebar(window);
+    QVERIFY(verticalSidebar);
+    auto *splitter = window.findChild<QSplitter *>(QStringLiteral("verticalTabsSplitter"));
+    QVERIFY(splitter);
+    auto *toggle = sidebarToggle(window);
+    QVERIFY(toggle);
+
+    QVERIFY(QMetaObject::invokeMethod(&window, "onTabAddRequested", Qt::DirectConnection));
+    QVERIFY(waitForTabCount(tabBar(window), 2));
+    auto *pane = currentPane(window);
+    QVERIFY(pane);
+    pane->splitCurrent(Qt::Vertical);
+    QTRY_VERIFY(verticalSidebar->findChildren<QAbstractButton *>(QStringLiteral("verticalPaneButton")).size() >= 2);
+
+    // The user widens the sidebar with the splitter handle.
+    splitter->setSizes({260, splitter->width() - 260});
+    QTRY_COMPARE(verticalSidebar->width(), 260);
+
+    QTest::mouseClick(toggle, Qt::LeftButton);
+    QVERIFY(verticalSidebar->isCollapsed());
+    QCOMPARE(verticalSidebar->collapsedWidth(), 56);
+    QTRY_COMPARE(verticalSidebar->width(), verticalSidebar->collapsedWidth());
+    QCOMPARE(verticalSidebar->minimumWidth(), verticalSidebar->collapsedWidth());
+    QCOMPARE(verticalSidebar->maximumWidth(), verticalSidebar->collapsedWidth());
+    // The splitter gives the sidebar the width of a tile and nothing more:
+    // the scroll area inside asks for extra room for scroll bars it never
+    // shows there, which would leave an empty strip before the terminals.
+    QCOMPARE(verticalSidebar->minimumSizeHint().width(), verticalSidebar->collapsedWidth());
+    QTRY_COMPARE(splitter->sizes().constFirst(), verticalSidebar->collapsedWidth());
+    auto *stack = window.findChild<QStackedWidget *>();
+    QVERIFY(stack);
+    QTRY_COMPARE(stack->mapTo(splitter, QPoint(0, 0)).x(), splitter->handleWidth() + verticalSidebar->width());
+
+    // Only the tab icons remain: no titles, close buttons or pane rows.
+    const auto sections = verticalSidebar->findChildren<QWidget *>(QStringLiteral("verticalTabSection"));
+    QVERIFY(sections.size() >= 2);
+    QCoreApplication::processEvents();
+    for (auto *section : sections) {
+        auto *badge = section->findChild<QLabel *>(QStringLiteral("verticalTabBadge"));
+        auto *button = section->findChild<QAbstractButton *>(QStringLiteral("verticalTabButton"));
+        auto *closeButton = section->findChild<QAbstractButton *>(QStringLiteral("verticalTabCloseButton"));
+        auto *expandButton = section->findChild<QAbstractButton *>(QStringLiteral("verticalTabExpandButton"));
+        QVERIFY(badge && button && closeButton && expandButton);
+        QVERIFY(badge->isVisible());
+        QVERIFY(button->isVisible());
+        QVERIFY(!closeButton->isVisible());
+        QVERIFY(!expandButton->isVisible());
+        QCOMPARE(button->text(), QString());
+        QVERIFY(!button->toolTip().isEmpty());
+        QCOMPARE(button->accessibleName(), QStringLiteral("Terminal tab: ") + button->toolTip());
+
+        // The icon stays fully inside its tile.
+        const QRect badgeRect(badge->mapTo(section, QPoint(0, 0)), badge->size());
+        QVERIFY(section->rect().contains(badgeRect));
+    }
+    QTRY_COMPARE(verticalSidebar->findChildren<QAbstractButton *>(QStringLiteral("verticalPaneButton")).size(), 0);
+
+    // The rail keeps its width when the window or the splitter changes.
+    window.resize(700, 500);
+    QTRY_COMPARE(verticalSidebar->width(), verticalSidebar->collapsedWidth());
+    // ...and when the splitter handle is dragged.
+    auto *handle = splitter->handle(1);
+    QVERIFY(handle);
+    const QPoint dragTarget = handle->mapFromGlobal(handle->mapToGlobal(handle->rect().center()) + QPoint(150, 0));
+    QTest::mousePress(handle, Qt::LeftButton, Qt::NoModifier, handle->rect().center());
+    QTest::mouseMove(handle, dragTarget);
+    QTest::mouseRelease(handle, Qt::LeftButton, Qt::NoModifier, dragTarget);
+    QTRY_COMPARE(verticalSidebar->width(), verticalSidebar->collapsedWidth());
+    QTRY_COMPARE(splitter->sizes().constFirst(), verticalSidebar->collapsedWidth());
+    QTRY_COMPARE(stack->mapTo(splitter, QPoint(0, 0)).x(), splitter->handleWidth() + verticalSidebar->width());
+
+    const QString outputDir = qEnvironmentVariable("SIDEBAR_QA_DIR");
+    if (!outputDir.isEmpty()) {
+        QVERIFY(QDir().mkpath(outputDir));
+        QVERIFY(window.grab().save(outputDir + "/window-collapsed.png"));
+        QVERIFY(verticalSidebar->grab().save(outputDir + "/sidebar-collapsed.png"));
+        QVERIFY(toggle->grab().save(outputDir + "/sidebar-toggle-unchecked.png"));
+    }
+
+    // Expanding hands back the width the sidebar had before.
+    QTest::mouseClick(toggle, Qt::LeftButton);
+    QVERIFY(!verticalSidebar->isCollapsed());
+    QTRY_COMPARE(verticalSidebar->width(), 260);
+    QCOMPARE(verticalSidebar->minimumWidth(), 150);
+    QTRY_VERIFY(verticalSidebar->findChildren<QAbstractButton *>(QStringLiteral("verticalPaneButton")).size() >= 2);
+    QTRY_VERIFY([&]() {
+        for (auto *button : verticalSidebar->findChildren<QAbstractButton *>(QStringLiteral("verticalTabButton"))) {
+            if (button->text().isEmpty() || !button->toolTip().isEmpty())
+                return false;
+        }
+        return true;
+    }());
+    QTRY_VERIFY([&]() {
+        for (auto *button :
+             verticalSidebar->findChildren<QAbstractButton *>(QStringLiteral("verticalTabCloseButton"))) {
+            if (button->isVisible())
+                return true;
+        }
+        return false;
+    }());
+
+    if (!outputDir.isEmpty()) {
+        // Let the button's state transition animation finish before capturing.
+        QTest::qWait(500);
+        QVERIFY(window.grab().save(outputDir + "/window-expanded.png"));
+        QVERIFY(verticalSidebar->grab().save(outputDir + "/sidebar-expanded.png"));
+        QVERIFY(toggle->grab().save(outputDir + "/sidebar-toggle-checked.png"));
+    }
+}
+
+void TestMainWindow::testSidebarCollapsedTileKeepsStatusAndActivatesTab() {
+    VerticalTabSidebar verticalSidebar;
+
+    VerticalTabSidebar::TabItem build;
+    build.id = 1;
+    build.title = QStringLiteral("build");
+    TermPane::PaneInfo buildPane;
+    buildPane.id = QUuid::createUuid();
+    buildPane.title = QStringLiteral("build");
+    buildPane.iconName = QStringLiteral("vim");
+    buildPane.isActive = true;
+    buildPane.commandState = TerminalWidget::CommandState::Failed;
+    build.panes.append(buildPane);
+    build.hasPendingCommandResult = true;
+
+    VerticalTabSidebar::TabItem shell;
+    shell.id = 2;
+    shell.title = QStringLiteral("shell");
+    shell.isCurrent = true;
+    TermPane::PaneInfo shellPane;
+    shellPane.id = QUuid::createUuid();
+    shellPane.title = QStringLiteral("shell");
+    shellPane.isActive = true;
+    shell.panes.append(shellPane);
+
+    // A multi-pane tab has no icon of its own; collapsed it shows its active
+    // pane's icon and status, like the title already follows that pane.
+    VerticalTabSidebar::TabItem split;
+    split.id = 3;
+    split.title = QStringLiteral("editor");
+    TermPane::PaneInfo editorPane;
+    editorPane.id = QUuid::createUuid();
+    editorPane.title = QStringLiteral("editor");
+    editorPane.iconName = QStringLiteral("vim");
+    editorPane.isActive = true;
+    editorPane.commandState = TerminalWidget::CommandState::Succeeded;
+    split.panes.append(editorPane);
+    TermPane::PaneInfo logPane;
+    logPane.id = QUuid::createUuid();
+    logPane.title = QStringLiteral("logs");
+    split.panes.append(logPane);
+    split.hasPendingCommandResult = true;
+
+    verticalSidebar.setItems({build, shell, split});
+    verticalSidebar.resize(verticalSidebar.collapsedWidth(), 300);
+    verticalSidebar.setCollapsed(true);
+    verticalSidebar.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&verticalSidebar));
+    QCoreApplication::processEvents();
+
+    // A background tab keeps its command status on the icon.
+    QWidget *tile = verticalTabSection(&verticalSidebar, 1);
+    QVERIFY(tile);
+    auto *badge = tile->findChild<QLabel *>(QStringLiteral("verticalTabBadge"));
+    auto *dot = tile->findChild<QLabel *>(QStringLiteral("commandStatusDot"));
+    auto *button = tile->findChild<QAbstractButton *>(QStringLiteral("verticalTabButton"));
+    QVERIFY(badge && dot && button);
+    QVERIFY(badge->isVisible());
+    QVERIFY(dot->isVisible());
+    QCOMPARE(dot->parentWidget(), badge);
+    QCOMPARE(button->toolTip(), QStringLiteral("build"));
+    const QRect badgeRect(badge->mapTo(tile, QPoint(0, 0)), badge->size());
+    const QRect dotRect(dot->mapTo(tile, QPoint(0, 0)), dot->size());
+    QVERIFY(tile->rect().contains(badgeRect));
+    QVERIFY(tile->rect().contains(dotRect));
+    QVERIFY(dotRect.right() > badgeRect.right());
+    QVERIFY(dotRect.bottom() > badgeRect.bottom());
+
+    // The current tab never shows a status dot, but still shows its icon.
+    QWidget *currentTile = verticalTabSection(&verticalSidebar, 2);
+    QVERIFY(currentTile);
+    QVERIFY(currentTile->findChild<QLabel *>(QStringLiteral("verticalTabBadge"))->isVisible());
+    QVERIFY(!currentTile->findChild<QLabel *>(QStringLiteral("commandStatusDot"))->isVisible());
+
+    QWidget *splitTile = verticalTabSection(&verticalSidebar, 3);
+    QVERIFY(splitTile);
+    QCOMPARE(accessibleText(splitTile->findChild<QLabel *>(QStringLiteral("verticalTabBadge")), QAccessible::Name),
+             QStringLiteral("Process badge: vim"));
+    QVERIFY(splitTile->findChild<QLabel *>(QStringLiteral("commandStatusDot"))->isVisible());
+
+    // The ring of the current tab is tinted. Its style rule depends on the
+    // tab, so the tint has to move with the current tab instead of staying
+    // on the tab that lost it.
+    auto setCurrent = [&](VerticalTabSidebar::TabItem *current) {
+        build.isCurrent = current == &build;
+        shell.isCurrent = current == &shell;
+        split.isCurrent = current == &split;
+        verticalSidebar.setItems({build, shell, split});
+        QCoreApplication::processEvents();
+    };
+    const QColor plainTint = badgeTint(tile);
+    QCOMPARE(badgeTint(splitTile), plainTint);
+    QVERIFY(badgeTint(currentTile) != plainTint);
+
+    setCurrent(&build);
+    QVERIFY(badgeTint(tile) != plainTint);
+    QCOMPARE(badgeTint(currentTile), plainTint);
+    QCOMPARE(badgeTint(splitTile), plainTint);
+    setCurrent(&shell);
+    QCOMPARE(badgeTint(tile), plainTint);
+    QVERIFY(badgeTint(currentTile) != plainTint);
+
+    // Clicking the icon is a click on the tab.
+    QSignalSpy activationSpy(&verticalSidebar, &VerticalTabSidebar::tabActivated);
+    QVERIFY(activationSpy.isValid());
+    QTest::mouseClick(badge, Qt::LeftButton, Qt::NoModifier, badge->rect().center());
+    QCOMPARE(activationSpy.count(), 1);
+    QCOMPARE(activationSpy.first().first().toInt(), 1);
+
+    // Expanding moves the icon and the dot back into the header row.
+    verticalSidebar.resize(240, 300);
+    verticalSidebar.setCollapsed(false);
+    QCoreApplication::processEvents();
+    auto *header = tile->findChild<QWidget *>(QStringLiteral("verticalTabHeader"));
+    QVERIFY(header);
+    QCOMPARE(badge->parentWidget(), header);
+    QCOMPARE(dot->parentWidget(), header);
+    QVERIFY(badge->isVisible());
+    QVERIFY(dot->isVisible());
+    QVERIFY(button->toolTip().isEmpty());
+    QTRY_VERIFY(!button->text().isEmpty());
+
+    // Expanded, the multi-pane tab goes back to pane rows instead of an icon.
+    QTRY_VERIFY(verticalSidebar.findChildren<QAbstractButton *>(QStringLiteral("verticalPaneButton")).size() >= 2);
+    QVERIFY(!splitTile->findChild<QLabel *>(QStringLiteral("verticalTabBadge"))->isVisible());
+    QVERIFY(!splitTile->findChild<QLabel *>(QStringLiteral("commandStatusDot"))->isVisible());
+    QVERIFY(splitTile->findChild<QAbstractButton *>(QStringLiteral("verticalTabExpandButton"))->isVisible());
+}
+
+void TestMainWindow::testSidebarCollapsedTabsStillDragToReorder() {
+    AppSettings::instance()->setVerticalTabsEnabled(true);
+
+    MainWindow window;
+    window.resize(700, 600);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+    auto *tabs = tabBar(window);
+    QVERIFY(tabs);
+    QVERIFY(QMetaObject::invokeMethod(&window, "onTabAddRequested", Qt::DirectConnection));
+    QVERIFY(waitForTabCount(tabs, 2));
+    auto *pane = currentPane(window);
+    QVERIFY(pane);
+    pane->setCustomTitle(QStringLiteral("Two"));
+
+    auto *verticalSidebar = sidebar(window);
+    QVERIFY(verticalSidebar);
+    QTRY_COMPARE(verticalSidebar->items().size(), 2);
+    QTest::mouseClick(sidebarToggle(window), Qt::LeftButton);
+    QTRY_COMPARE(verticalSidebar->width(), verticalSidebar->collapsedWidth());
+
+    // Dragging the second icon tile onto the upper half of the first one
+    // moves the tab, exactly like dragging a title row.
+    const int firstTabId = verticalSidebar->items().at(0).id;
+    const int secondTabId = verticalSidebar->items().at(1).id;
+    QWidget *firstSection = verticalTabSection(verticalSidebar, firstTabId);
+    QWidget *secondSection = verticalTabSection(verticalSidebar, secondTabId);
+    QVERIFY(firstSection);
+    QVERIFY(secondSection);
+
+    // Drop on the upper half of the first tile, and release where the mouse
+    // is: the reflow animation moves the tiles under the cursor afterwards.
+    const QPoint dropTarget = secondSection->mapToGlobal(secondSection->mapFrom(
+        verticalSidebar, firstSection->geometry().topLeft() + QPoint(firstSection->width() / 2, 8)));
+
+    QTest::mousePress(secondSection, Qt::LeftButton, Qt::NoModifier, secondSection->rect().center());
+    QTest::mouseMove(secondSection, secondSection->mapFromGlobal(dropTarget));
+    QVERIFY(verticalSidebar->isTabDragActive());
+    // Until the drop, only the sidebar previews the new order.
+    QTRY_COMPARE(verticalSidebar->items().at(0).title, QStringLiteral("Two"));
+    QTRY_COMPARE(verticalSidebar->items().at(1).title, tabs->tabText(0));
+
+    verticalSidebar->finishTabDrag(secondTabId, dropTarget);
+    QTRY_VERIFY(!verticalSidebar->isTabDragActive());
+    QTRY_COMPARE(tabs->tabText(0), QStringLiteral("Two"));
+    QTRY_COMPARE(verticalSidebar->items().at(1).title, tabs->tabText(1));
+    QTRY_COMPARE(verticalSidebar->width(), verticalSidebar->collapsedWidth());
+}
+
+void TestMainWindow::testSidebarCollapsedStateSurvivesModeSwitchAndRestart() {
+    AppSettings::instance()->setVerticalTabsEnabled(true);
+
+    {
+        MainWindow window;
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+        QTest::mouseClick(sidebarToggle(window), Qt::LeftButton);
+        auto *verticalSidebar = sidebar(window);
+        QVERIFY(verticalSidebar);
+        QTRY_COMPARE(verticalSidebar->width(), verticalSidebar->collapsedWidth());
+
+        // Leaving and re-entering vertical mode keeps the sidebar collapsed.
+        auto *verticalAction = window.findChild<QAction *>(QStringLiteral("verticalTabsAction"));
+        QVERIFY(verticalAction);
+        verticalAction->setChecked(false);
+        QTRY_VERIFY(!verticalSidebar->isVisible());
+        verticalAction->setChecked(true);
+        QTRY_VERIFY(verticalSidebar->isVisible());
+        QVERIFY(verticalSidebar->isCollapsed());
+        QTRY_COMPARE(verticalSidebar->width(), verticalSidebar->collapsedWidth());
+        QVERIFY(!sidebarToggle(window)->isChecked());
+    }
+
+    // So does opening a new window.
+    QVERIFY(AppSettings::instance()->sidebarCollapsed());
+    MainWindow window;
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+    auto *verticalSidebar = sidebar(window);
+    QTRY_VERIFY(verticalSidebar && verticalSidebar->isVisible());
+    QVERIFY(verticalSidebar->isCollapsed());
+    QTRY_COMPARE(verticalSidebar->width(), verticalSidebar->collapsedWidth());
+    QVERIFY(!sidebarToggle(window)->isChecked());
 }
 
 void TestMainWindow::testHorizontalTitlebarTabsSurviveModeSwitch() {

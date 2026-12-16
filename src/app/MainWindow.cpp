@@ -20,9 +20,12 @@
 
 #include <DAboutDialog>
 #include <DApplication>
+#include <DDciIcon>
 #include <DDialog>
 #include <DGuiApplicationHelper>
+#include <DIconButton>
 #include <DLineEdit>
+#include <DStyleOptionButton>
 #include <DTitlebar>
 #include <DWindowManagerHelper>
 #include <QActionGroup>
@@ -56,6 +59,23 @@ namespace {
 
 constexpr int kOverviewEnterAnimationMs = 240;
 constexpr int kOverviewExitAnimationMs = 200;
+constexpr int kVerticalTitlebarHeight = 40;
+constexpr int kSidebarMinWidth = 150;
+constexpr int kSidebarDefaultWidth = 300;
+
+// DTK paints a checked icon button's glyph in the highlighted-text color,
+// meant for a highlight background that a flat button never draws. Keep the
+// glyph readable; the checked state is still reported to assistive technology.
+class SidebarToggleButton : public DIconButton {
+public:
+    using DIconButton::DIconButton;
+
+protected:
+    void initStyleOption(DStyleOptionButton *option) const override {
+        DIconButton::initStyleOption(option);
+        option->state &= ~QStyle::State_On;
+    }
+};
 
 // QWidget::grab() delivers pending move/resize events across the whole
 // window, which would lay out never-shown splits in hidden tabs and resize
@@ -118,6 +138,8 @@ MainWindow::MainWindow(const StartupOptions &startupOptions, QWidget *parent, bo
     setAccessibleDescription(tr("Main window for the Deepin Terminal Ghostty terminal emulator."));
 
     m_verticalTabsEnabled = AppSettings::instance()->verticalTabsEnabled();
+    m_sidebarCollapsed = AppSettings::instance()->sidebarCollapsed();
+    m_sidebarExpandedWidth = AppSettings::instance()->sidebarWidth();
 
     // Prevent DTK or Qt default actions from intercepting standard
     // terminal keybindings (Ctrl+A–Z). In a terminal every Ctrl+letter
@@ -354,6 +376,23 @@ void MainWindow::setupTitleBar() {
     tb->setIcon(applicationLogoIcon());
     tb->setAutoHideOnFullscreen(true);
     tb->setSwitchThemeMenuVisible(false);
+
+    // Sidebar toggle, laid out like the DTK and dtkdeclarative titlebar
+    // sidebar buttons: a flat checkable icon button right after the app icon,
+    // checked while the sidebar is expanded.
+    m_sidebarToggleButton = new SidebarToggleButton(tb);
+    m_sidebarToggleButton->setObjectName(QStringLiteral("sidebarToggleButton"));
+    m_sidebarToggleButton->setAccessibleName(tr("Toggle sidebar"));
+    m_sidebarToggleButton->setToolTip(tr("Expand or collapse the sidebar"));
+    m_sidebarToggleButton->setIcon(DDciIcon::fromTheme(QStringLiteral("window_sidebar")));
+    m_sidebarToggleButton->setIconSize(QSize(kVerticalTitlebarHeight, kVerticalTitlebarHeight));
+    m_sidebarToggleButton->setFlat(true);
+    m_sidebarToggleButton->setCheckable(true);
+    m_sidebarToggleButton->setChecked(!m_sidebarCollapsed);
+    m_sidebarToggleButton->setVisible(m_verticalTabsEnabled);
+    tb->addWidget(m_sidebarToggleButton, Qt::AlignLeft);
+    connect(m_sidebarToggleButton, &DIconButton::toggled, this,
+            [this](bool expanded) { setSidebarCollapsed(!expanded); });
 
     // Embed the tab bar into the DTK titlebar via a custom widget.
     ensureTabTitlebarWidget();
@@ -1127,6 +1166,7 @@ void MainWindow::rebuildCentralLayout() {
     if (m_verticalTabsEnabled) {
         if (!m_verticalSidebar) {
             m_verticalSidebar = new VerticalTabSidebar(this);
+            m_verticalSidebar->setCollapsed(m_sidebarCollapsed);
             qreal opacity = AppSettings::instance()->opacity();
             if (!m_compositorHasBlur)
                 opacity = 1.0;
@@ -1162,6 +1202,12 @@ void MainWindow::rebuildCentralLayout() {
             m_mainSplitter->setStyleSheet(TermPane::splitterHandleStyleSheet(palette.color(QPalette::Window),
                                                                              palette.color(QPalette::WindowText)));
             m_mainSplitter->setObjectName(QStringLiteral("verticalTabsSplitter"));
+            connect(m_mainSplitter, &QSplitter::splitterMoved, this, [this](int, int) {
+                if (m_sidebarCollapsed || !m_verticalSidebar)
+                    return;
+                m_sidebarExpandedWidth = m_verticalSidebar->width();
+                AppSettings::instance()->saveSidebarWidth(m_sidebarExpandedWidth);
+            });
         }
         bool sidebarJustAdded = (m_mainSplitter->indexOf(m_verticalSidebar) < 0);
         if (m_verticalSidebar->parentWidget() != m_mainSplitter)
@@ -1174,12 +1220,11 @@ void MainWindow::rebuildCentralLayout() {
             m_mainSplitter->addWidget(m_stackWidget);
         m_mainSplitter->setStretchFactor(0, 0);
         m_mainSplitter->setStretchFactor(1, 1);
-        m_verticalSidebar->setMinimumWidth(150);
-        m_verticalSidebar->setMaximumWidth(width() / 2);
         if (sidebarJustAdded) {
-            int sw = qMin(300, width() / 2);
-            m_mainSplitter->setSizes({sw, width() - sw});
+            const int sidebarWidth = m_sidebarCollapsed ? m_verticalSidebar->collapsedWidth() : expandedSidebarWidth();
+            m_mainSplitter->setSizes({sidebarWidth, width() - sidebarWidth});
         }
+        updateSidebarWidthLimits();
         layout->addWidget(m_mainSplitter);
     } else {
         layout->addWidget(m_stackWidget);
@@ -1199,6 +1244,63 @@ void MainWindow::rebuildCentralLayout() {
     }
 }
 
+int MainWindow::expandedSidebarWidth() const {
+    const int preferred = m_sidebarExpandedWidth > 0 ? m_sidebarExpandedWidth : kSidebarDefaultWidth;
+    return qMax(kSidebarMinWidth, qMin(preferred, width() / 2));
+}
+
+void MainWindow::updateSidebarWidthLimits() {
+    if (!m_verticalSidebar)
+        return;
+
+    if (m_sidebarCollapsed) {
+        // A fixed width also stops the splitter handle from dragging the rail.
+        const int railWidth = m_verticalSidebar->collapsedWidth();
+        m_verticalSidebar->setMinimumWidth(railWidth);
+        m_verticalSidebar->setMaximumWidth(railWidth);
+        return;
+    }
+
+    m_verticalSidebar->setMinimumWidth(kSidebarMinWidth);
+    m_verticalSidebar->setMaximumWidth(width() / 2);
+}
+
+void MainWindow::applySidebarWidth() {
+    if (!m_verticalSidebar || !m_mainSplitter)
+        return;
+
+    // Widen the limits first: the splitter keeps every child inside them,
+    // which would otherwise stop the sidebar from shrinking to the rail.
+    m_verticalSidebar->setMinimumWidth(0);
+    m_verticalSidebar->setMaximumWidth(width());
+    const int sidebarWidth = m_sidebarCollapsed ? m_verticalSidebar->collapsedWidth() : expandedSidebarWidth();
+    m_mainSplitter->setSizes({sidebarWidth, qMax(0, width() - sidebarWidth)});
+    updateSidebarWidthLimits();
+}
+
+void MainWindow::setSidebarCollapsed(bool collapsed) {
+    if (m_sidebarCollapsed == collapsed)
+        return;
+
+    m_sidebarCollapsed = collapsed;
+
+    // The toggle is checked while the sidebar is expanded.
+    if (m_sidebarToggleButton && m_sidebarToggleButton->isChecked() == collapsed)
+        m_sidebarToggleButton->setChecked(!collapsed);
+    AppSettings::instance()->saveSidebarCollapsed(collapsed);
+
+    if (!m_verticalSidebar)
+        return;
+
+    // Expanding gives back the width the sidebar had before it was collapsed.
+    if (collapsed && m_verticalSidebar->isVisible()) {
+        m_sidebarExpandedWidth = m_verticalSidebar->width();
+        AppSettings::instance()->saveSidebarWidth(m_sidebarExpandedWidth);
+    }
+    m_verticalSidebar->setCollapsed(collapsed);
+    applySidebarWidth();
+}
+
 void MainWindow::updateTitlebarPresentation() {
     DTitlebar *tb = titlebar();
     if (!tb)
@@ -1206,6 +1308,10 @@ void MainWindow::updateTitlebarPresentation() {
 
     if (m_titlebarDefaultHeight <= 0)
         m_titlebarDefaultHeight = tb->height();
+
+    // The sidebar only exists in vertical mode.
+    if (m_sidebarToggleButton)
+        m_sidebarToggleButton->setVisible(m_verticalTabsEnabled);
 
     // The titlebar widget of the other mode is not in the titlebar layout.
     // Left visible it would float over the titlebar's top-left corner and
@@ -1219,7 +1325,7 @@ void MainWindow::updateTitlebarPresentation() {
         compactTitlebar->show();
         if (m_tabTitlebarWidget)
             m_tabTitlebarWidget->hide();
-        tb->setFixedHeight(40);
+        tb->setFixedHeight(kVerticalTitlebarHeight);
     } else {
         auto *tabBar = ensureTabBar();
         auto *tabTitlebar = ensureTabTitlebarWidget();
@@ -1858,7 +1964,7 @@ void MainWindow::resizeEvent(QResizeEvent *event) {
     DMainWindow::resizeEvent(event);
     AppSettings::instance()->saveWindowSize(event->size());
 
-    if (m_verticalTabsEnabled && m_verticalSidebar)
+    if (m_verticalTabsEnabled && m_verticalSidebar && !m_sidebarCollapsed)
         m_verticalSidebar->setMaximumWidth(event->size().width() / 2);
 
     if (m_remotePanel && m_remotePanel->isPanelVisible() && m_contentHost) {

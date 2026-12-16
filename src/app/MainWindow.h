@@ -22,6 +22,10 @@ class QActionGroup;
 class QSplitter;
 class QWidget;
 
+namespace Dtk::Widget {
+class DIconButton;
+} // namespace Dtk::Widget
+
 DWIDGET_USE_NAMESPACE
 
 struct ServerConfig;
@@ -102,6 +106,10 @@ private:
     void syncTabWidgetsFromRecords();
     void refreshSidebar();
     void setVerticalTabsEnabled(bool enabled);
+    void setSidebarCollapsed(bool collapsed);
+    void applySidebarWidth();
+    void updateSidebarWidthLimits();
+    int expandedSidebarWidth() const;
     void rebuildCentralLayout();
     void updateTitlebarPresentation();
     void setupShortcuts();
@@ -149,6 +157,9 @@ private:
     QAction *m_verticalTabsAction = nullptr;
     QActionGroup *m_themeGroup = nullptr;
     bool m_verticalTabsEnabled = false;
+    bool m_sidebarCollapsed = false;
+    int m_sidebarExpandedWidth = 0;
+    QPointer<DIconButton> m_sidebarToggleButton;
     int m_titlebarDefaultHeight = 0;
     int m_nextTabId = 1;
     QUuid m_controlWindowId;

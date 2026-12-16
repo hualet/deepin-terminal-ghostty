@@ -57,6 +57,13 @@ public:
     QSize windowSize() const;
     void saveWindowSize(const QSize &size);
 
+    // Vertical sidebar window state, stored next to the window size. A width
+    // of 0 means no width has been saved yet.
+    bool sidebarCollapsed() const;
+    void saveSidebarCollapsed(bool collapsed);
+    int sidebarWidth() const;
+    void saveSidebarWidth(int width);
+
     QKeySequence shortcut(const QString &name) const;
     void setShortcut(const QString &name, const QKeySequence &seq);
 
@@ -74,11 +81,13 @@ signals:
 private:
     explicit AppSettings(QObject *parent = nullptr);
     void init();
+    QTimer *stateTimer();
 
     Dtk::Core::DSettings *m_dsettings = nullptr;
     Dtk::Core::QSettingBackend *m_backend = nullptr;
     QString m_configPath;
-    QTimer *m_windowSizeTimer = nullptr;
+    QTimer *m_stateTimer = nullptr;
     QSize m_pendingWindowSize;
+    int m_pendingSidebarWidth = 0;
     static AppSettings *s_instance;
 };

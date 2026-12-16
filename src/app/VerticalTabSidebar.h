@@ -55,6 +55,16 @@ public:
     QList<TabItem> items() const;
 
     void setOpacity(qreal opacity);
+
+    // Collapsed shows only the tab icons; panes, titles and close buttons
+    // are hidden until the sidebar is expanded again.
+    void setCollapsed(bool collapsed);
+    bool isCollapsed() const;
+    // Width that fits a tab icon plus the padding of every layout level
+    // around it.
+    int collapsedWidth() const;
+    QSize minimumSizeHint() const override;
+
     bool isTabDragActive() const;
     void requestTabMove(int tabId, const QPoint &globalPos);
     void requestTabClose(int tabId);
@@ -92,6 +102,7 @@ private:
     QPushButton *m_addTabButton = nullptr;
     QPointer<QLabel> m_dragProxy;
     qreal m_opacity = 1.0;
+    bool m_collapsed = false;
     int m_dragTabId = 0;
     int m_dragOriginalIndex = -1;
     QPoint m_dragHotSpot;
