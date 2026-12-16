@@ -1207,14 +1207,26 @@ void MainWindow::updateTitlebarPresentation() {
     if (m_titlebarDefaultHeight <= 0)
         m_titlebarDefaultHeight = tb->height();
 
+    // The titlebar widget of the other mode is not in the titlebar layout.
+    // Left visible it would float over the titlebar's top-left corner and
+    // swallow the clicks that land there, so the unused one is hidden and
+    // the used one shown explicitly.
     if (m_verticalTabsEnabled) {
         detachTabBarFromTitlebarWidget();
         ensureTabBar()->hide();
-        tb->setCustomWidget(ensureCompactTitlebarWidget());
+        auto *compactTitlebar = ensureCompactTitlebarWidget();
+        tb->setCustomWidget(compactTitlebar);
+        compactTitlebar->show();
+        if (m_tabTitlebarWidget)
+            m_tabTitlebarWidget->hide();
         tb->setFixedHeight(40);
     } else {
         auto *tabBar = ensureTabBar();
-        tb->setCustomWidget(ensureTabTitlebarWidget());
+        auto *tabTitlebar = ensureTabTitlebarWidget();
+        tb->setCustomWidget(tabTitlebar);
+        tabTitlebar->show();
+        if (m_compactTitlebarWidget)
+            m_compactTitlebarWidget->hide();
         tabBar->show();
         tb->setFixedHeight(m_titlebarDefaultHeight);
     }

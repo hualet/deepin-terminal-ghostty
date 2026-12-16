@@ -142,6 +142,7 @@ private slots:
     void testVerticalSidebarShowsTabsAndPanes();
     void testActivePaneTitleUpdatesTabAndWindowTitles();
     void testSidebarExpansionSurvivesModeSwitch();
+    void testUnusedTitlebarWidgetDoesNotCoverTitlebar();
     void testHorizontalTitlebarTabsSurviveModeSwitch();
     void testHorizontalTitlebarTabsDoNotCoverMenuButton();
     void testHorizontalTabBarAllowsDragging();
@@ -2146,6 +2147,39 @@ void TestMainWindow::testSidebarExpansionSurvivesModeSwitch() {
     verticalSidebar = sidebar(window);
     QVERIFY(verticalSidebar);
     QTRY_COMPARE(verticalSidebar->findChildren<QAbstractButton *>(QStringLiteral("verticalPaneButton")).size(), 0);
+}
+
+void TestMainWindow::testUnusedTitlebarWidgetDoesNotCoverTitlebar() {
+    // The titlebar widget of the other tab mode is not in the titlebar
+    // layout. Shown anyway, it would float unseen over the top-left corner
+    // and take the clicks meant for the titlebar.
+    AppSettings::instance()->setVerticalTabsEnabled(true);
+
+    MainWindow window;
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+    auto *tb = titlebar(window);
+    auto *tabTitlebar = window.findChild<QWidget *>(QStringLiteral("tabTitlebarWidget"));
+    auto *compactTitlebar = window.findChild<QWidget *>(QStringLiteral("compactTitlebarWidget"));
+    QVERIFY(tb);
+    QVERIFY(tabTitlebar);
+    QVERIFY(compactTitlebar);
+
+    QVERIFY(compactTitlebar->isVisible());
+    QVERIFY(!tabTitlebar->isVisible());
+    QVERIFY(QApplication::widgetAt(tb->mapToGlobal(QPoint(40, 10))) != tabTitlebar);
+
+    auto *verticalAction = window.findChild<QAction *>(QStringLiteral("verticalTabsAction"));
+    QVERIFY(verticalAction);
+    verticalAction->setChecked(false);
+    QTRY_VERIFY(tabTitlebar->isVisible());
+    QVERIFY(!compactTitlebar->isVisible());
+    QVERIFY(QApplication::widgetAt(tb->mapToGlobal(QPoint(60, 10))) != compactTitlebar);
+
+    verticalAction->setChecked(true);
+    QTRY_VERIFY(compactTitlebar->isVisible());
+    QVERIFY(!tabTitlebar->isVisible());
 }
 
 void TestMainWindow::testHorizontalTitlebarTabsSurviveModeSwitch() {
