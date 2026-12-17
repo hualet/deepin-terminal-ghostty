@@ -1,3 +1,22 @@
+deepin-terminal-ghostty (1.3.0-1) unstable; urgency=medium
+
+  * Collapse the vertical sidebar to an icon rail, showing each tab's
+    process icon and status dot, and restore its previous width on
+    expand.
+  * Fold the sidebar open and closed with the same smooth animation as
+    the remote management panel.
+  * Upgrade the terminal engine to libghostty-vt 1.1.0; rendering and
+    keyboard input are unchanged, and mouse tracking now reports clicks
+    as press then release.
+  * Refresh current-tab styling so the selection ring moves to the
+    newly current tab immediately.
+  * Acknowledge finished program status when its tab becomes current,
+    not only on focus, so the status dot stays cleared.
+  * Keep the inactive tab mode's titlebar widget hidden so clicks near
+    the titlebar reach the titlebar.
+
+ -- Deepin Packages <packages@deepin.org>  Thu, 17 Dec 2026 14:03:11 +0800
+
 deepin-terminal-ghostty (1.2.0-1) unstable; urgency=medium
 
   * Support animated Kitty images, Unicode placeholders and relative
