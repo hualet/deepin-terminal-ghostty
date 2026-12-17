@@ -14,4 +14,4 @@ override_dh_auto_install:
 	rm -rf debian/deepin-terminal-ghostty/usr/include
 
 override_dh_dwz:
-	dh_dwz --exclude=libghostty-vt.so.0
+	dh_dwz --exclude=libghostty-vt.so

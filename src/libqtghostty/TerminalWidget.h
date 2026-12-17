@@ -272,7 +272,7 @@ private:
     struct KittyImagePlacement {
         quint64 key;
         uint64_t generation;
-        GhosttyRenderStateImageLayer layer;
+        GhosttyImageLayer layer;
         int32_t z;
         QRectF source;
         QRectF target;
@@ -283,7 +283,7 @@ private:
         QImage pixels;
     };
     bool prepareKittyImages();
-    void renderKittyGraphicsLayer(QPainter &painter, GhosttyRenderStateImageLayer layer);
+    void renderKittyGraphicsLayer(QPainter &painter, GhosttyImageLayer layer);
     QImage imageForKittyImage(GhosttyKittyGraphicsImage image, quint64 key, uint64_t generation);
     void tickKittyAnimations();
     void scheduleKittyAnimation();
@@ -489,7 +489,7 @@ private:
     mutable int m_debugTextForScreenRowCount = 0;
     int m_debugScrollbackCompressionStepCount = 0;
     int m_debugKittyImageConversionCount = 0;
-    GhosttyTerminalScrollViewportTag m_debugLastScrollViewportTag = GHOSTTY_SCROLL_VIEWPORT_MAX_VALUE;
+    GhosttyTerminalScrollViewportTag m_debugLastScrollViewportTag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_MAX_VALUE;
 #endif
 
     // Effects callbacks

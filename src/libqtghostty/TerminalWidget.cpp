@@ -713,16 +713,22 @@ QString textFromRenderCellGraphemes(GhosttyRenderStateRowCells cells, uint32_t g
         codepoints = heapCodepoints.data();
     }
 
-    if (ghostty_render_state_row_cells_get(cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_BUF, codepoints)
+    GhosttyCodepointBuffer buffer = {codepoints, static_cast<size_t>(graphemeLen), 0};
+    if (ghostty_render_state_row_cells_get(cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_BUF, &buffer)
         != GHOSTTY_SUCCESS) {
         return {};
     }
 
     QString text;
-    text.reserve(static_cast<int>(graphemeLen));
-    for (uint32_t i = 0; i < graphemeLen; ++i)
+    text.reserve(static_cast<int>(buffer.len));
+    for (size_t i = 0; i < buffer.len && i < static_cast<size_t>(graphemeLen); ++i)
         appendCodepoint(text, codepoints[i]);
     return text;
+}
+
+void logGhosttyFailure(const char *operation, GhosttyResult result) {
+    if (result != GHOSTTY_SUCCESS)
+        qCWarning(terminalLog) << operation << "failed with Ghostty result" << result;
 }
 
 QString decodeVscodeOsc633Value(const QByteArray &encoded) {
@@ -1154,7 +1160,7 @@ bool validMime(const QByteArray &mime);
 static GhosttyClipboardWriteResult clipboardWriteResult(GhosttyTerminal terminal, void *userdata,
                                                         const GhosttyClipboardWrite *write) {
     (void)terminal;
-    if (!userdata || !write || write->size < sizeof(GhosttyClipboardWrite))
+    if (!userdata || !write)
         return GHOSTTY_CLIPBOARD_WRITE_RESULT_INVALID_DATA;
 
     QClipboard *clipboard = QGuiApplication::clipboard();
@@ -1212,7 +1218,7 @@ static GhosttyClipboardWriteResult clipboardWriteResult(GhosttyTerminal terminal
 }
 
 void effectClipboardWrite(GhosttyTerminal terminal, void *userdata, const GhosttyClipboardWrite *write) {
-    if (!write || write->size < sizeof(GhosttyClipboardWrite) || !write->reply)
+    if (!write || !write->reply)
         return;
     auto *widget = static_cast<TerminalWidget *>(userdata);
     const bool previousConsent = widget && widget->m_clipboardConsent;
@@ -1314,7 +1320,7 @@ QByteArray clipboardBytes(const QMimeData *mime, const QString &format, bool *va
 } // namespace
 
 void effectClipboardRead(GhosttyTerminal, void *userdata, const GhosttyClipboardRead *read) {
-    if (!read || read->size < sizeof(GhosttyClipboardRead) || !read->reply)
+    if (!read || !read->reply)
         return;
     auto *widget = static_cast<TerminalWidget *>(userdata);
     const bool previousConsent = widget && widget->m_clipboardConsent;
@@ -1434,7 +1440,7 @@ void effectClipboardRead(GhosttyTerminal, void *userdata, const GhosttyClipboard
 void effectDesktopNotification(GhosttyTerminal terminal, void *userdata,
                                const GhosttyTerminalDesktopNotification *notification) {
     (void)terminal;
-    if (!userdata || !notification || notification->size < sizeof(GhosttyTerminalDesktopNotification))
+    if (!userdata || !notification)
         return;
     if ((!notification->title.ptr && notification->title.len > 0)
         || (!notification->body.ptr && notification->body.len > 0)
@@ -1453,7 +1459,7 @@ void effectDesktopNotification(GhosttyTerminal terminal, void *userdata,
 
 void effectProgressReport(GhosttyTerminal terminal, void *userdata, const GhosttyTerminalProgressReport *report) {
     (void)terminal;
-    if (!userdata || !report || report->size < sizeof(GhosttyTerminalProgressReport))
+    if (!userdata || !report)
         return;
 
     TerminalWidget::ProgressState state;
@@ -1483,7 +1489,7 @@ void effectProgressReport(GhosttyTerminal terminal, void *userdata, const Ghostt
 
 void effectProgramStatus(GhosttyTerminal terminal, void *userdata, const GhosttyTerminalProgramStatus *report) {
     (void)terminal;
-    if (!userdata || !report || report->size < sizeof(GhosttyTerminalProgramStatus))
+    if (!userdata || !report)
         return;
 
     auto *widget = static_cast<TerminalWidget *>(userdata);
@@ -1538,7 +1544,7 @@ void effectProgramStatus(GhosttyTerminal terminal, void *userdata, const Ghostty
 
 void effectSemanticPrompt(GhosttyTerminal terminal, void *userdata, const GhosttyTerminalSemanticPrompt *event) {
     (void)terminal;
-    if (!userdata || !event || event->size < sizeof(GhosttyTerminalSemanticPrompt))
+    if (!userdata || !event)
         return;
 
     // Shells without our integration (fish, remote hosts) may still mark
@@ -1690,12 +1696,13 @@ TerminalWidget::TerminalWidget(QWidget *parent) : QWidget(parent) {
             return;
         }
         bool synchronizedOutput = false;
-        if (!m_terminal || terminalModeGet(m_terminal, GHOSTTY_MODE_SYNC_OUTPUT, &synchronizedOutput) != GHOSTTY_SUCCESS
+        if (!m_terminal
+            || terminalModeGet(m_terminal, GHOSTTY_MODE_SYNCHRONIZED_OUTPUT, &synchronizedOutput) != GHOSTTY_SUCCESS
             || !synchronizedOutput) {
             return;
         }
 
-        if (terminalModeSet(m_terminal, GHOSTTY_MODE_SYNC_OUTPUT, false) != GHOSTTY_SUCCESS) {
+        if (terminalModeSet(m_terminal, GHOSTTY_MODE_SYNCHRONIZED_OUTPUT, false) != GHOSTTY_SUCCESS) {
             qCWarning(terminalLog) << "Failed to clear synchronized output after timeout";
             return;
         }
@@ -1799,13 +1806,13 @@ void TerminalWidget::scrollViewportBy(int deltaRows) {
         return;
 
     GhosttyTerminalScrollViewport sv = {
-        .tag = GHOSTTY_SCROLL_VIEWPORT_DELTA,
+        .tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA,
         .value = {.delta = static_cast<intptr_t>(deltaRows)},
     };
 #ifdef QTGHOSTTY_TESTING
     m_debugLastScrollViewportTag = sv.tag;
 #endif
-    ghostty_terminal_scroll_viewport(m_terminal, sv);
+    logGhosttyFailure("scroll Ghostty viewport by rows", ghostty_terminal_scroll_viewport(m_terminal, sv));
     scheduleScrollbackCompression();
     m_renderStateDirty = true;
     updateViewportScrollState();
@@ -1825,13 +1832,13 @@ void TerminalWidget::scrollViewportToOffsetImpl(int offset) {
         return;
 
     GhosttyTerminalScrollViewport sv = {
-        .tag = GHOSTTY_SCROLL_VIEWPORT_ROW,
+        .tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_ROW,
         .value = {.row = static_cast<size_t>(targetOffset)},
     };
 #ifdef QTGHOSTTY_TESTING
     m_debugLastScrollViewportTag = sv.tag;
 #endif
-    ghostty_terminal_scroll_viewport(m_terminal, sv);
+    logGhosttyFailure("scroll Ghostty viewport to row", ghostty_terminal_scroll_viewport(m_terminal, sv));
     scheduleScrollbackCompression();
     m_renderStateDirty = true;
     updateViewportScrollState();
@@ -1844,43 +1851,26 @@ QByteArray TerminalWidget::exportVtContent() const {
     if (!m_terminal)
         return {};
 
-    GhosttyFormatterScreenExtra screenExtra = {
-        .size = sizeof(GhosttyFormatterScreenExtra),
-        .cursor = true,
-        .style = true,
-        .hyperlink = true,
-        .protection = true,
-        .kitty_keyboard = true,
-        .charsets = true,
-    };
-    GhosttyFormatterTerminalExtra terminalExtra = {
-        .size = sizeof(GhosttyFormatterTerminalExtra),
-        .palette = true,
-        .modes = true,
-        .scrolling_region = true,
-        .tabstops = true,
-        .pwd = true,
-        .keyboard = true,
-        .screen = screenExtra,
-    };
-    GhosttyFormatterTerminalOptions opts = {
-        .size = sizeof(GhosttyFormatterTerminalOptions),
-        .emit = GHOSTTY_FORMATTER_FORMAT_VT,
-        .unwrap = false,
-        .trim = false,
-        .extra = terminalExtra,
-        .selection = nullptr,
-    };
-
     GhosttyFormatter formatter = nullptr;
-    GhosttyResult err = ghostty_formatter_terminal_new(nullptr, &formatter, m_terminal, opts);
+    GhosttyResult err = ghostty_formatter_terminal_new(nullptr, &formatter, m_terminal);
     if (err != GHOSTTY_SUCCESS || !formatter)
         return {};
+    auto formatterGuard = qScopeGuard([formatter] { ghostty_formatter_free(formatter); });
+
+    const GhosttyFormatterFormat emit = GHOSTTY_FORMATTER_FORMAT_VT;
+    const bool unwrap = false;
+    const bool trim = false;
+    const GhosttyFormatterExtras extras = GHOSTTY_FORMATTER_EXTRAS_ALL;
+    if (ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_EMIT, &emit) != GHOSTTY_SUCCESS
+        || ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_UNWRAP, &unwrap) != GHOSTTY_SUCCESS
+        || ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_TRIM, &trim) != GHOSTTY_SUCCESS
+        || ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_EXTRAS, &extras) != GHOSTTY_SUCCESS) {
+        return {};
+    }
 
     uint8_t *outPtr = nullptr;
     size_t outLen = 0;
     err = ghostty_formatter_format_alloc(formatter, nullptr, &outPtr, &outLen);
-    ghostty_formatter_free(formatter);
 
     if (err != GHOSTTY_SUCCESS || !outPtr || outLen == 0)
         return {};
@@ -1935,7 +1925,7 @@ void TerminalWidget::importVtContent(const QByteArray &data) {
     ghostty_terminal_vt_write(m_terminal, reinterpret_cast<const uint8_t *>(mouseModeReset.constData()),
                               static_cast<size_t>(mouseModeReset.size()));
     if (m_mouseEncoder)
-        ghostty_mouse_encoder_reset(m_mouseEncoder);
+        logGhosttyFailure("reset Ghostty mouse encoder", ghostty_mouse_encoder_reset(m_mouseEncoder));
     // A restored snapshot also restores the old cursor position. Move the live
     // shell to a fresh line after the snapshot so its prompt cannot overwrite it.
     const QByteArray promptBoundary("\033[999;1H\r\n");
@@ -2280,15 +2270,23 @@ bool TerminalWidget::setupEncoders() {
         return false;
     }
 
-    GhosttyMouseEncoderSize encoderSize = GHOSTTY_INIT_SIZED(GhosttyMouseEncoderSize);
-    encoderSize.cell_width = static_cast<uint32_t>(m_cellWidth);
-    encoderSize.cell_height = static_cast<uint32_t>(m_cellHeight);
-    encoderSize.screen_width = static_cast<uint32_t>(m_cellWidth) * m_cols;
-    encoderSize.screen_height = static_cast<uint32_t>(m_cellHeight) * m_rows;
-    ghostty_mouse_encoder_setopt(m_mouseEncoder, GHOSTTY_MOUSE_ENCODER_OPT_SIZE, &encoderSize);
+    // The encoder rejects a zero cell size, and the cell size is not known
+    // until the first font-based resize, so only seed the geometry here when
+    // it is already valid. The resize path sets it again.
+    if (m_cellWidth > 0 && m_cellHeight > 0) {
+        GhosttyMouseEncoderSize encoderSize = GHOSTTY_INIT_SIZED(GhosttyMouseEncoderSize);
+        encoderSize.cell_width = static_cast<uint32_t>(m_cellWidth);
+        encoderSize.cell_height = static_cast<uint32_t>(m_cellHeight);
+        encoderSize.screen_width = static_cast<uint32_t>(m_cellWidth) * m_cols;
+        encoderSize.screen_height = static_cast<uint32_t>(m_cellHeight) * m_rows;
+        logGhosttyFailure("set Ghostty mouse encoder size",
+                          ghostty_mouse_encoder_set(m_mouseEncoder, GHOSTTY_MOUSE_ENCODER_OPT_SIZE, &encoderSize));
+    }
 
     bool trackLastCell = true;
-    ghostty_mouse_encoder_setopt(m_mouseEncoder, GHOSTTY_MOUSE_ENCODER_OPT_TRACK_LAST_CELL, &trackLastCell);
+    logGhosttyFailure(
+        "enable Ghostty mouse motion deduplication",
+        ghostty_mouse_encoder_set(m_mouseEncoder, GHOSTTY_MOUSE_ENCODER_OPT_TRACK_LAST_CELL, &trackLastCell));
 
     return true;
 }
@@ -2339,7 +2337,7 @@ QString TerminalWidget::hyperlinkUriForPoint(GhosttyPoint point) const {
     if (!m_terminal)
         return QString();
 
-    GhosttyGridRef ref = GHOSTTY_INIT_SIZED(GhosttyGridRef);
+    GhosttyGridRef ref{};
     if (ghostty_terminal_grid_ref(m_terminal, point, &ref) != GHOSTTY_SUCCESS)
         return QString();
 
@@ -2748,7 +2746,7 @@ bool TerminalWidget::syncRenderState() const {
     }
 
     bool synchronizedOutput = false;
-    if (terminalModeGet(m_terminal, GHOSTTY_MODE_SYNC_OUTPUT, &synchronizedOutput) == GHOSTTY_SUCCESS
+    if (terminalModeGet(m_terminal, GHOSTTY_MODE_SYNCHRONIZED_OUTPUT, &synchronizedOutput) == GHOSTTY_SUCCESS
         && synchronizedOutput) {
         if (!m_synchronizedOutputTimeoutTimer->isActive())
             m_synchronizedOutputTimeoutTimer->start();
@@ -2791,7 +2789,7 @@ bool TerminalWidget::ensureBackBuffer() {
 void TerminalWidget::renderTerminal(QPainter &painter) {
     bool synchronizedOutput = false;
     const bool holdingFrame =
-        terminalModeGet(m_terminal, GHOSTTY_MODE_SYNC_OUTPUT, &synchronizedOutput) == GHOSTTY_SUCCESS
+        terminalModeGet(m_terminal, GHOSTTY_MODE_SYNCHRONIZED_OUTPUT, &synchronizedOutput) == GHOSTTY_SUCCESS
         && synchronizedOutput;
     if (holdingFrame)
         m_kittyAnimationTimer->stop();
@@ -2874,7 +2872,7 @@ void TerminalWidget::renderTerminal(QPainter &painter) {
     m_debugLastFrameEmojiFallbackDrawCount = 0;
 #endif
 
-    renderKittyGraphicsLayer(backPainter, GHOSTTY_RENDER_STATE_IMAGE_LAYER_BELOW_BACKGROUND);
+    renderKittyGraphicsLayer(backPainter, GHOSTTY_IMAGE_LAYER_BELOW_BACKGROUND);
 
     int y = 0;
     while (ghostty_render_state_row_iterator_next(m_rowIter)) {
@@ -2895,7 +2893,7 @@ void TerminalWidget::renderTerminal(QPainter &painter) {
         y += m_cellHeight;
     }
 
-    renderKittyGraphicsLayer(backPainter, GHOSTTY_RENDER_STATE_IMAGE_LAYER_BELOW_TEXT);
+    renderKittyGraphicsLayer(backPainter, GHOSTTY_IMAGE_LAYER_BELOW_TEXT);
 
     err = ghostty_render_state_get(m_renderState, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &m_rowIter);
     if (err != GHOSTTY_SUCCESS)
@@ -2913,13 +2911,13 @@ void TerminalWidget::renderTerminal(QPainter &painter) {
         renderRow(backPainter, y, colors, RowRenderPass::Text);
 
         bool clean = false;
-        ghostty_render_state_row_set(m_rowIter, GHOSTTY_RENDER_STATE_ROW_OPTION_DIRTY, &clean);
+        ghostty_render_state_row_set(m_rowIter, GHOSTTY_RENDER_STATE_ROW_OPT_DIRTY, &clean);
 
         y += m_cellHeight;
     }
-    renderKittyGraphicsLayer(backPainter, GHOSTTY_RENDER_STATE_IMAGE_LAYER_ABOVE_TEXT);
+    renderKittyGraphicsLayer(backPainter, GHOSTTY_IMAGE_LAYER_ABOVE_TEXT);
     GhosttyRenderStateDirty cleanState = GHOSTTY_RENDER_STATE_DIRTY_FALSE;
-    ghostty_render_state_set(m_renderState, GHOSTTY_RENDER_STATE_OPTION_DIRTY, &cleanState);
+    ghostty_render_state_set(m_renderState, GHOSTTY_RENDER_STATE_OPT_DIRTY, &cleanState);
     m_backBufferViewportOffset = currentViewportOffset;
     painter.setCompositionMode(QPainter::CompositionMode_Source);
     painter.drawImage(contentOrigin, m_backBuffer);
@@ -2947,7 +2945,7 @@ bool TerminalWidget::prepareKittyImages() {
         GhosttyImageProtocol protocol = GHOSTTY_IMAGE_PROTOCOL_KITTY;
         uint32_t imageId = 0;
         uint64_t generation = 0;
-        GhosttyRenderStateImageLayer layer = GHOSTTY_RENDER_STATE_IMAGE_LAYER_ABOVE_TEXT;
+        GhosttyImageLayer layer = GHOSTTY_IMAGE_LAYER_ABOVE_TEXT;
         int32_t z = 0, col = 0, row = 0;
         uint32_t offsetX = 0, offsetY = 0, width = 0, height = 0;
         uint32_t sourceX = 0, sourceY = 0, sourceWidth = 0, sourceHeight = 0;
@@ -3002,7 +3000,7 @@ bool TerminalWidget::prepareKittyImages() {
     return changed;
 }
 
-void TerminalWidget::renderKittyGraphicsLayer(QPainter &painter, GhosttyRenderStateImageLayer layer) {
+void TerminalWidget::renderKittyGraphicsLayer(QPainter &painter, GhosttyImageLayer layer) {
     painter.save();
     painter.setClipRect(QRect(QPoint(0, 0), terminalContentRect().size()), Qt::IntersectClip);
     for (const auto &placement : m_kittyImages) {
@@ -3024,21 +3022,26 @@ QImage TerminalWidget::imageForKittyImage(GhosttyKittyGraphicsImage image, quint
     uint32_t height = 0;
     GhosttyKittyImageFormat format = GHOSTTY_KITTY_IMAGE_FORMAT_RGBA;
     GhosttyKittyImageCompression compression = GHOSTTY_KITTY_IMAGE_COMPRESSION_NONE;
-    const uint8_t *data = nullptr;
-    size_t dataLen = 0;
+    // PIXELS fails with GHOSTTY_NO_VALUE until the pixels arrive, so a
+    // placement of a partially transmitted image is skipped.
+    GhosttyString pixels{};
     constexpr GhosttyKittyGraphicsImageData kImageDataKeys[] = {
-        GHOSTTY_KITTY_IMAGE_DATA_WIDTH,       GHOSTTY_KITTY_IMAGE_DATA_HEIGHT,   GHOSTTY_KITTY_IMAGE_DATA_FORMAT,
-        GHOSTTY_KITTY_IMAGE_DATA_COMPRESSION, GHOSTTY_KITTY_IMAGE_DATA_DATA_PTR, GHOSTTY_KITTY_IMAGE_DATA_DATA_LEN,
+        GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_WIDTH,  GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_HEIGHT,
+        GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_FORMAT, GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_COMPRESSION,
+        GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_PIXELS,
     };
-    void *imageDataValues[] = {&width, &height, &format, &compression, &data, &dataLen};
+    void *imageDataValues[] = {&width, &height, &format, &compression, &pixels};
     size_t written = 0;
     if (ghostty_kitty_graphics_image_get_multi(image, std::size(kImageDataKeys), kImageDataKeys, imageDataValues,
                                                &written)
             != GHOSTTY_SUCCESS
-        || written != std::size(kImageDataKeys) || width == 0 || height == 0 || !data
+        || written != std::size(kImageDataKeys) || width == 0 || height == 0 || !pixels.ptr
         || compression != GHOSTTY_KITTY_IMAGE_COMPRESSION_NONE) {
         return {};
     }
+
+    const uint8_t *const data = pixels.ptr;
+    const size_t dataLen = pixels.len;
 
     QImage qtImage;
     const qsizetype w = static_cast<qsizetype>(width);
@@ -3579,7 +3582,7 @@ void TerminalWidget::renderRow(QPainter &painter, int y, const GhosttyRenderStat
     int x = 0;
     while (ghostty_render_state_row_cells_next(m_rowCells)) {
         GhosttyCell rawCell = 0;
-        GhosttyStyle style = GHOSTTY_INIT_SIZED(GhosttyStyle);
+        GhosttyStyle style{};
         uint32_t graphemeLen = 0;
         void *cellDataValues[] = {&rawCell, &style, &graphemeLen};
         size_t written = 0;
@@ -3587,6 +3590,15 @@ void TerminalWidget::renderRow(QPainter &painter, int y, const GhosttyRenderStat
             m_rowCells, std::size(kCellDataKeys), kCellDataKeys, cellDataValues, &written);
         if (multiResult != GHOSTTY_SUCCESS || written != std::size(kCellDataKeys))
             continue;
+
+        const bool styleInverse = style.flags & GHOSTTY_STYLE_FLAG_INVERSE;
+        const bool styleBold = style.flags & GHOSTTY_STYLE_FLAG_BOLD;
+        const bool styleItalic = style.flags & GHOSTTY_STYLE_FLAG_ITALIC;
+        const bool styleFaint = style.flags & GHOSTTY_STYLE_FLAG_FAINT;
+        const bool styleInvisible = style.flags & GHOSTTY_STYLE_FLAG_INVISIBLE;
+        const bool styleStrikethrough = style.flags & GHOSTTY_STYLE_FLAG_STRIKETHROUGH;
+        const bool styleOverline = style.flags & GHOSTTY_STYLE_FLAG_OVERLINE;
+        const int styleUnderline = GHOSTTY_STYLE_UNDERLINE(style);
 
         GhosttyCellWide cellWide = GHOSTTY_CELL_WIDE_NARROW;
         ghostty_cell_get(rawCell, GHOSTTY_CELL_DATA_WIDE, &cellWide);
@@ -3604,7 +3616,7 @@ void TerminalWidget::renderRow(QPainter &painter, int y, const GhosttyRenderStat
             ghostty_render_state_row_cells_get(m_rowCells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_FG_COLOR, &fgColor)
             == GHOSTTY_SUCCESS;
 
-        if (style.inverse) {
+        if (styleInverse) {
             std::swap(fgColor, bgColor);
             if (drawText)
                 flushTextRun();
@@ -3622,14 +3634,14 @@ void TerminalWidget::renderRow(QPainter &painter, int y, const GhosttyRenderStat
         }
 
         const QFont *cachedFont = &m_font;
-        if (style.bold && style.italic)
+        if (styleBold && styleItalic)
             cachedFont = &m_fontBoldItalic;
-        else if (style.bold)
+        else if (styleBold)
             cachedFont = &m_fontBold;
-        else if (style.italic)
+        else if (styleItalic)
             cachedFont = &m_fontItalic;
-        QColor cellForeground = (style.inverse || hasFg) ? QColor(fgColor.r, fgColor.g, fgColor.b) : defaultForeground;
-        if (style.faint)
+        QColor cellForeground = (styleInverse || hasFg) ? QColor(fgColor.r, fgColor.g, fgColor.b) : defaultForeground;
+        if (styleFaint)
             cellForeground = faintForeground(cellForeground, QColor(bgColor.r, bgColor.g, bgColor.b));
         QColor decorationColor = cellForeground;
         if (style.underline_color.tag == GHOSTTY_STYLE_COLOR_RGB) {
@@ -3637,15 +3649,15 @@ void TerminalWidget::renderRow(QPainter &painter, int y, const GhosttyRenderStat
             decorationColor = QColor(color.r, color.g, color.b);
         }
         const QColor cellBackground =
-            (style.inverse || hasBg) ? QColor(bgColor.r, bgColor.g, bgColor.b) : defaultBackground;
+            (styleInverse || hasBg) ? QColor(bgColor.r, bgColor.g, bgColor.b) : defaultBackground;
 
         uint32_t cellCodepoint = 0;
         if (ghostty_cell_get(rawCell, GHOSTTY_CELL_DATA_CODEPOINT, &cellCodepoint) == GHOSTTY_SUCCESS
             && cellCodepoint == 0x10EEEE) {
             flushTextRun();
-            if (!style.invisible)
-                drawTextDecorations(x, isWideHead ? 2 : 1, decorationColor, style.underline, style.strikethrough,
-                                    style.overline);
+            if (!styleInvisible)
+                drawTextDecorations(x, isWideHead ? 2 : 1, decorationColor, styleUnderline, styleStrikethrough,
+                                    styleOverline);
             x += m_cellWidth;
             continue;
         }
@@ -3662,21 +3674,21 @@ void TerminalWidget::renderRow(QPainter &painter, int y, const GhosttyRenderStat
                 graphemeLen == 1
                 && ghostty_cell_get(rawCell, GHOSTTY_CELL_DATA_CODEPOINT, &codepoint) == GHOSTTY_SUCCESS
                 && codepoint != 0;
-            if (hasSingleCodepoint && !style.invisible && boxDrawingEdges(codepoint) != BoxDrawNone) {
+            if (hasSingleCodepoint && !styleInvisible && boxDrawingEdges(codepoint) != BoxDrawNone) {
                 flushTextRun();
                 renderBoxDrawingCodepoint(painter, QRect(x, y, m_cellWidth, m_cellHeight), codepoint, cellForeground,
-                                          style.bold);
-                drawTextDecorations(x, 1, decorationColor, style.underline, style.strikethrough, style.overline);
+                                          styleBold);
+                drawTextDecorations(x, 1, decorationColor, styleUnderline, styleStrikethrough, styleOverline);
 #ifdef QTGHOSTTY_TESTING
                 ++m_debugLastFrameLineDrawCount;
 #endif
                 x += m_cellWidth;
                 continue;
             }
-            if (!style.inverse && !hasBg && hasSingleCodepoint) {
-                if (!style.invisible)
-                    appendTextRunCodepoint(x, cachedFont, cellForeground, decorationColor, style.underline,
-                                           style.strikethrough, style.overline, codepoint);
+            if (!styleInverse && !hasBg && hasSingleCodepoint) {
+                if (!styleInvisible)
+                    appendTextRunCodepoint(x, cachedFont, cellForeground, decorationColor, styleUnderline,
+                                           styleStrikethrough, styleOverline, codepoint);
                 x += m_cellWidth;
                 continue;
             }
@@ -3691,15 +3703,15 @@ void TerminalWidget::renderRow(QPainter &painter, int y, const GhosttyRenderStat
             } else {
                 cellText = textFromRenderCellGraphemes(m_rowCells, graphemeLen);
             }
-            appendEmojiOverlayCell(cellText, x, 1, cellBackground, decorationColor, style.underline,
-                                   style.strikethrough, style.overline);
+            appendEmojiOverlayCell(cellText, x, 1, cellBackground, decorationColor, styleUnderline, styleStrikethrough,
+                                   styleOverline);
             if (emojiVariationSelectorPlaceholderCodepoint(QStringView(cellText))) {
                 x += m_cellWidth;
                 continue;
             }
 
-            if (style.inverse || hasBg) {
-                if (!style.invisible) {
+            if (styleInverse || hasBg) {
+                if (!styleInvisible) {
                     if (activeFont != cachedFont) {
                         painter.setFont(*cachedFont);
                         activeFont = cachedFont;
@@ -3711,25 +3723,25 @@ void TerminalWidget::renderRow(QPainter &painter, int y, const GhosttyRenderStat
 
                     painter.setLayoutDirection(Qt::LeftToRight);
                     drawClippedCellText(x, 1, cellText);
-                    drawTextDecorations(x, 1, decorationColor, style.underline, style.strikethrough, style.overline);
+                    drawTextDecorations(x, 1, decorationColor, styleUnderline, styleStrikethrough, styleOverline);
 #ifdef QTGHOSTTY_TESTING
                     ++m_debugLastFrameTextRunCount;
 #endif
                 }
             } else {
-                if (!style.invisible)
-                    appendTextRun(x, cachedFont, cellForeground, decorationColor, style.underline, style.strikethrough,
-                                  style.overline, cellText);
+                if (!styleInvisible)
+                    appendTextRun(x, cachedFont, cellForeground, decorationColor, styleUnderline, styleStrikethrough,
+                                  styleOverline, cellText);
             }
             x += m_cellWidth;
             continue;
         }
 
         flushTextRun();
-        if (graphemeLen > 0 && !isWideTail && !style.invisible) {
+        if (graphemeLen > 0 && !isWideTail && !styleInvisible) {
             const QString text = textFromRenderCellGraphemes(m_rowCells, graphemeLen);
-            appendEmojiOverlayCell(text, x, isWideHead ? 2 : 1, cellBackground, decorationColor, style.underline,
-                                   style.strikethrough, style.overline);
+            appendEmojiOverlayCell(text, x, isWideHead ? 2 : 1, cellBackground, decorationColor, styleUnderline,
+                                   styleStrikethrough, styleOverline);
             if (emojiVariationSelectorPlaceholderCodepoint(QStringView(text))) {
                 x += m_cellWidth;
                 continue;
@@ -3752,9 +3764,9 @@ void TerminalWidget::renderRow(QPainter &painter, int y, const GhosttyRenderStat
                 pendingRegionalIndicator.text = text;
                 pendingRegionalIndicator.x = x;
                 pendingRegionalIndicator.decorationColor = decorationColor;
-                pendingRegionalIndicator.underline = style.underline;
-                pendingRegionalIndicator.strikethrough = style.strikethrough;
-                pendingRegionalIndicator.overline = style.overline;
+                pendingRegionalIndicator.underline = styleUnderline;
+                pendingRegionalIndicator.strikethrough = styleStrikethrough;
+                pendingRegionalIndicator.overline = styleOverline;
                 pendingRegionalIndicator.active = true;
                 x += m_cellWidth;
                 continue;
@@ -3764,8 +3776,8 @@ void TerminalWidget::renderRow(QPainter &painter, int y, const GhosttyRenderStat
             const int visibleCells = emojiCodepoint ? fallbackEmojiCellSpan(isWideHead) : (isWideHead ? 2 : 1);
             if (emojiCodepoint && emojiRenderMode() == EmojiRenderMode::CustomFallback) {
                 if (drawEmojiFallback(painter, QRect(x, y, visibleCells * m_cellWidth, m_cellHeight), text)) {
-                    drawTextDecorations(x, visibleCells, decorationColor, style.underline, style.strikethrough,
-                                        style.overline);
+                    drawTextDecorations(x, visibleCells, decorationColor, styleUnderline, styleStrikethrough,
+                                        styleOverline);
                     activeFont = nullptr;
                     activeForeground = QColor();
                     x += m_cellWidth;
@@ -3780,7 +3792,7 @@ void TerminalWidget::renderRow(QPainter &painter, int y, const GhosttyRenderStat
             painter.setPen(cellForeground);
             painter.setLayoutDirection(Qt::LeftToRight);
             drawClippedCenteredCellText(x, visibleCells, text);
-            drawTextDecorations(x, visibleCells, decorationColor, style.underline, style.strikethrough, style.overline);
+            drawTextDecorations(x, visibleCells, decorationColor, styleUnderline, styleStrikethrough, styleOverline);
             activeFont = nullptr;
             activeForeground = QColor();
         }
@@ -4088,11 +4100,11 @@ GhosttyMouseButton ghosttyMouseButtonForHeld(Qt::MouseButtons buttons) {
 }
 
 bool encodeAndSendMouseEvent(GhosttyMouseEncoder encoder, GhosttyMouseEvent event, PtySession *pty) {
-    char buf[128];
+    uint8_t buf[128];
     size_t written = 0;
     GhosttyResult err = ghostty_mouse_encoder_encode(encoder, event, buf, sizeof(buf), &written);
     if (err == GHOSTTY_SUCCESS && written > 0) {
-        pty->write(QByteArray(buf, static_cast<int>(written)));
+        pty->write(QByteArray(reinterpret_cast<const char *>(buf), static_cast<int>(written)));
         return true;
     }
     return false;
@@ -4121,7 +4133,8 @@ void TerminalWidget::keyPressEvent(QKeyEvent *event) {
         }
     }
 
-    ghostty_key_encoder_setopt_from_terminal(m_keyEncoder, m_terminal);
+    logGhosttyFailure("sync Ghostty key encoder with terminal",
+                      ghostty_key_encoder_set_from_terminal(m_keyEncoder, m_terminal));
 
     GhosttyKey gkey = mapQtKeyToGhostty(event->key());
     if (gkey == GHOSTTY_KEY_UNIDENTIFIED && text.isEmpty()) {
@@ -4139,12 +4152,14 @@ void TerminalWidget::keyPressEvent(QKeyEvent *event) {
     if (event->modifiers() & Qt::MetaModifier)
         mods |= GHOSTTY_MODS_SUPER;
 
-    ghostty_key_event_set_key(m_keyEvent, gkey);
-    ghostty_key_event_set_action(m_keyEvent, GHOSTTY_KEY_ACTION_PRESS);
-    ghostty_key_event_set_mods(m_keyEvent, mods);
+    logGhosttyFailure("set Ghostty key event key", ghostty_key_event_set_key(m_keyEvent, gkey));
+    logGhosttyFailure("set Ghostty key event action",
+                      ghostty_key_event_set_action(m_keyEvent, GHOSTTY_KEY_ACTION_PRESS));
+    logGhosttyFailure("set Ghostty key event mods", ghostty_key_event_set_mods(m_keyEvent, mods));
 
     uint32_t ucp = unshiftedCodepointForKey(event->key());
-    ghostty_key_event_set_unshifted_codepoint(m_keyEvent, ucp);
+    logGhosttyFailure("set Ghostty key event unshifted codepoint",
+                      ghostty_key_event_set_unshifted_codepoint(m_keyEvent, ucp));
 
     // consumed_mods: modifiers the platform text input already accounted for
     // when producing the UTF-8 text. Only Shift genuinely changes the produced
@@ -4160,23 +4175,24 @@ void TerminalWidget::keyPressEvent(QKeyEvent *event) {
         consumed |= GHOSTTY_MODS_SHIFT;
     if (ucp != 0 && (mods & GHOSTTY_MODS_CTRL))
         consumed |= GHOSTTY_MODS_CTRL;
-    ghostty_key_event_set_consumed_mods(m_keyEvent, consumed);
+    logGhosttyFailure("set Ghostty key event consumed mods", ghostty_key_event_set_consumed_mods(m_keyEvent, consumed));
 
     QByteArray textUtf8 = event->text().toUtf8();
     // Do not pass C0 control characters as utf8 text; let the encoder
     // derive them from the logical key + mods (Ghostty docs explicitly
     // warn against passing U+0000–U+001F or U+007F here).
     if (!textUtf8.isEmpty() && !isC0ControlChar(textUtf8)) {
-        ghostty_key_event_set_utf8(m_keyEvent, textUtf8.constData(), static_cast<size_t>(textUtf8.size()));
+        logGhosttyFailure("set Ghostty key event text",
+                          ghostty_key_event_set_utf8(m_keyEvent, borrowedString(textUtf8)));
     } else {
-        ghostty_key_event_set_utf8(m_keyEvent, nullptr, 0);
+        logGhosttyFailure("clear Ghostty key event text", ghostty_key_event_set_utf8(m_keyEvent, GhosttyString{}));
     }
 
-    char buf[128];
+    uint8_t buf[128];
     size_t written = 0;
     GhosttyResult err = ghostty_key_encoder_encode(m_keyEncoder, m_keyEvent, buf, sizeof(buf), &written);
     if (err == GHOSTTY_SUCCESS && written > 0) {
-        writeUserInput(QByteArray(buf, static_cast<int>(written)));
+        writeUserInput(QByteArray(reinterpret_cast<const char *>(buf), static_cast<int>(written)));
     } else if (!textUtf8.isEmpty() && !isC0ControlChar(textUtf8) && (err != GHOSTTY_SUCCESS || written == 0)) {
         writeUserInput(textUtf8);
     } else {
@@ -4415,11 +4431,11 @@ void TerminalWidget::sendFocusEvent(bool gained) {
         return;
 
     GhosttyFocusEvent event = gained ? GHOSTTY_FOCUS_GAINED : GHOSTTY_FOCUS_LOST;
-    char buf[8];
+    uint8_t buf[8];
     size_t written = 0;
     GhosttyResult err = ghostty_focus_encode(event, buf, sizeof(buf), &written);
     if (err == GHOSTTY_SUCCESS && written > 0) {
-        m_ptySession->write(QByteArray(buf, static_cast<int>(written)));
+        m_ptySession->write(QByteArray(reinterpret_cast<const char *>(buf), static_cast<int>(written)));
     }
 }
 
@@ -4437,13 +4453,16 @@ void TerminalWidget::wheelEvent(QWheelEvent *event) {
     ghostty_terminal_get(m_terminal, GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING, &mouseTracking);
 
     if (mouseTracking && m_mouseEncoder && m_mouseEvent && m_ptySession) {
-        ghostty_mouse_encoder_setopt_from_terminal(m_mouseEncoder, m_terminal);
+        logGhosttyFailure("sync Ghostty mouse encoder with terminal",
+                          ghostty_mouse_encoder_set_from_terminal(m_mouseEncoder, m_terminal));
         GhosttyMouseButton button = delta > 0 ? GHOSTTY_MOUSE_BUTTON_FOUR : GHOSTTY_MOUSE_BUTTON_FIVE;
-        ghostty_mouse_event_set_action(m_mouseEvent, GHOSTTY_MOUSE_ACTION_PRESS);
-        ghostty_mouse_event_set_button(m_mouseEvent, button);
-        ghostty_mouse_event_set_mods(m_mouseEvent, ghosttyMouseMods(event->modifiers()));
+        logGhosttyFailure("set Ghostty mouse event action",
+                          ghostty_mouse_event_set_action(m_mouseEvent, GHOSTTY_MOUSE_ACTION_PRESS));
+        logGhosttyFailure("set Ghostty mouse event button", ghostty_mouse_event_set_button(m_mouseEvent, button));
+        logGhosttyFailure("set Ghostty mouse event mods",
+                          ghostty_mouse_event_set_mods(m_mouseEvent, ghosttyMouseMods(event->modifiers())));
         GhosttyMousePosition pos = ghosttyMousePositionForEvent(event->position());
-        ghostty_mouse_event_set_position(m_mouseEvent, pos);
+        logGhosttyFailure("set Ghostty mouse event position", ghostty_mouse_event_set_position(m_mouseEvent, pos));
         encodeAndSendMouseEvent(m_mouseEncoder, m_mouseEvent, m_ptySession);
         event->accept();
         return;
@@ -4454,10 +4473,10 @@ void TerminalWidget::wheelEvent(QWheelEvent *event) {
 
     int rows = delta > 0 ? -3 : 3;
     GhosttyTerminalScrollViewport sv = {
-        .tag = GHOSTTY_SCROLL_VIEWPORT_DELTA,
+        .tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA,
         .value = {.delta = static_cast<intptr_t>(rows)},
     };
-    ghostty_terminal_scroll_viewport(m_terminal, sv);
+    logGhosttyFailure("scroll Ghostty viewport by wheel", ghostty_terminal_scroll_viewport(m_terminal, sv));
     scheduleScrollbackCompression();
     m_renderStateDirty = true;
     updateViewportScrollState();
@@ -4805,7 +4824,8 @@ void TerminalWidget::applyPendingResizeImpl() {
         encoderSize.cell_height = static_cast<uint32_t>(m_cellHeight);
         encoderSize.screen_width = static_cast<uint32_t>(m_cellWidth) * m_cols;
         encoderSize.screen_height = static_cast<uint32_t>(m_cellHeight) * m_rows;
-        ghostty_mouse_encoder_setopt(m_mouseEncoder, GHOSTTY_MOUSE_ENCODER_OPT_SIZE, &encoderSize);
+        logGhosttyFailure("set Ghostty mouse encoder size",
+                          ghostty_mouse_encoder_set(m_mouseEncoder, GHOSTTY_MOUSE_ENCODER_OPT_SIZE, &encoderSize));
     }
 
 #ifdef QTGHOSTTY_TESTING
@@ -4830,10 +4850,10 @@ void TerminalWidget::clearRenderStateDirtyRows() {
 
     bool clean = false;
     while (ghostty_render_state_row_iterator_next(m_rowIter))
-        ghostty_render_state_row_set(m_rowIter, GHOSTTY_RENDER_STATE_ROW_OPTION_DIRTY, &clean);
+        ghostty_render_state_row_set(m_rowIter, GHOSTTY_RENDER_STATE_ROW_OPT_DIRTY, &clean);
 
     GhosttyRenderStateDirty cleanState = GHOSTTY_RENDER_STATE_DIRTY_FALSE;
-    ghostty_render_state_set(m_renderState, GHOSTTY_RENDER_STATE_OPTION_DIRTY, &cleanState);
+    ghostty_render_state_set(m_renderState, GHOSTTY_RENDER_STATE_OPT_DIRTY, &cleanState);
 }
 
 size_t TerminalWidget::scrollbackByteBudget() const {
@@ -5136,7 +5156,7 @@ QString TerminalWidget::textForScreenRowWithCellMap(int row, QVector<int> &cellO
         GhosttyPoint point = {
             .tag = GHOSTTY_POINT_TAG_SCREEN,
             .value = {.coordinate = {.x = static_cast<uint16_t>(col), .y = static_cast<uint32_t>(row)}}};
-        GhosttyGridRef ref = GHOSTTY_INIT_SIZED(GhosttyGridRef);
+        GhosttyGridRef ref{};
         if (ghostty_terminal_grid_ref(m_terminal, point, &ref) != GHOSTTY_SUCCESS)
             continue;
 
@@ -5257,15 +5277,21 @@ void TerminalWidget::mousePressEvent(QMouseEvent *event) {
 
     if (mouseTracking && m_mouseEncoder && m_mouseEvent) {
         stopSelectionAutoScroll();
-        ghostty_mouse_encoder_setopt_from_terminal(m_mouseEncoder, m_terminal);
-        ghostty_mouse_event_set_action(m_mouseEvent, GHOSTTY_MOUSE_ACTION_PRESS);
-        ghostty_mouse_event_set_button(m_mouseEvent, ghosttyMouseButtonForQt(event->button()));
-        ghostty_mouse_event_set_mods(m_mouseEvent, ghosttyMouseMods(event->modifiers()));
+        logGhosttyFailure("sync Ghostty mouse encoder with terminal",
+                          ghostty_mouse_encoder_set_from_terminal(m_mouseEncoder, m_terminal));
+        logGhosttyFailure("set Ghostty mouse event action",
+                          ghostty_mouse_event_set_action(m_mouseEvent, GHOSTTY_MOUSE_ACTION_PRESS));
+        logGhosttyFailure("set Ghostty mouse event button",
+                          ghostty_mouse_event_set_button(m_mouseEvent, ghosttyMouseButtonForQt(event->button())));
+        logGhosttyFailure("set Ghostty mouse event mods",
+                          ghostty_mouse_event_set_mods(m_mouseEvent, ghosttyMouseMods(event->modifiers())));
         GhosttyMousePosition pos = ghosttyMousePositionForEvent(event->position());
-        ghostty_mouse_event_set_position(m_mouseEvent, pos);
+        logGhosttyFailure("set Ghostty mouse event position", ghostty_mouse_event_set_position(m_mouseEvent, pos));
 
         bool anyButton = event->buttons() != Qt::NoButton;
-        ghostty_mouse_encoder_setopt(m_mouseEncoder, GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED, &anyButton);
+        logGhosttyFailure(
+            "sync Ghostty mouse button state",
+            ghostty_mouse_encoder_set(m_mouseEncoder, GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED, &anyButton));
 
         encodeAndSendMouseEvent(m_mouseEncoder, m_mouseEvent, m_ptySession);
         event->accept();
@@ -5332,21 +5358,27 @@ void TerminalWidget::mouseMoveEvent(QMouseEvent *event) {
         // Update hyperlink hover state without changing cursor (terminal app owns cursor)
         updateHyperlinkHoverState(event->pos(), false);
 
-        ghostty_mouse_encoder_setopt_from_terminal(m_mouseEncoder, m_terminal);
-        ghostty_mouse_event_set_action(m_mouseEvent, GHOSTTY_MOUSE_ACTION_MOTION);
+        logGhosttyFailure("sync Ghostty mouse encoder with terminal",
+                          ghostty_mouse_encoder_set_from_terminal(m_mouseEncoder, m_terminal));
+        logGhosttyFailure("set Ghostty mouse event action",
+                          ghostty_mouse_event_set_action(m_mouseEvent, GHOSTTY_MOUSE_ACTION_MOTION));
 
         GhosttyMouseButton heldButton = ghosttyMouseButtonForHeld(event->buttons());
         if (heldButton == GHOSTTY_MOUSE_BUTTON_UNKNOWN)
-            ghostty_mouse_event_clear_button(m_mouseEvent);
+            logGhosttyFailure("clear Ghostty mouse event button", ghostty_mouse_event_clear_button(m_mouseEvent));
         else
-            ghostty_mouse_event_set_button(m_mouseEvent, heldButton);
+            logGhosttyFailure("set Ghostty mouse event button",
+                              ghostty_mouse_event_set_button(m_mouseEvent, heldButton));
 
-        ghostty_mouse_event_set_mods(m_mouseEvent, ghosttyMouseMods(event->modifiers()));
+        logGhosttyFailure("set Ghostty mouse event mods",
+                          ghostty_mouse_event_set_mods(m_mouseEvent, ghosttyMouseMods(event->modifiers())));
         GhosttyMousePosition pos = ghosttyMousePositionForEvent(event->position());
-        ghostty_mouse_event_set_position(m_mouseEvent, pos);
+        logGhosttyFailure("set Ghostty mouse event position", ghostty_mouse_event_set_position(m_mouseEvent, pos));
 
         bool anyButton = event->buttons() != Qt::NoButton;
-        ghostty_mouse_encoder_setopt(m_mouseEncoder, GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED, &anyButton);
+        logGhosttyFailure(
+            "sync Ghostty mouse button state",
+            ghostty_mouse_encoder_set(m_mouseEncoder, GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED, &anyButton));
 
         encodeAndSendMouseEvent(m_mouseEncoder, m_mouseEvent, m_ptySession);
         event->accept();
@@ -5377,20 +5409,26 @@ void TerminalWidget::mouseReleaseEvent(QMouseEvent *event) {
 
     if (mouseTracking && m_mouseEncoder && m_mouseEvent) {
         stopSelectionAutoScroll();
-        ghostty_mouse_encoder_setopt_from_terminal(m_mouseEncoder, m_terminal);
-        ghostty_mouse_event_set_action(m_mouseEvent, GHOSTTY_MOUSE_ACTION_RELEASE);
-        ghostty_mouse_event_set_button(m_mouseEvent, ghosttyMouseButtonForQt(event->button()));
-        ghostty_mouse_event_set_mods(m_mouseEvent, ghosttyMouseMods(event->modifiers()));
+        logGhosttyFailure("sync Ghostty mouse encoder with terminal",
+                          ghostty_mouse_encoder_set_from_terminal(m_mouseEncoder, m_terminal));
+        logGhosttyFailure("set Ghostty mouse event action",
+                          ghostty_mouse_event_set_action(m_mouseEvent, GHOSTTY_MOUSE_ACTION_RELEASE));
+        logGhosttyFailure("set Ghostty mouse event button",
+                          ghostty_mouse_event_set_button(m_mouseEvent, ghosttyMouseButtonForQt(event->button())));
+        logGhosttyFailure("set Ghostty mouse event mods",
+                          ghostty_mouse_event_set_mods(m_mouseEvent, ghosttyMouseMods(event->modifiers())));
         GhosttyMousePosition pos = ghosttyMousePositionForEvent(event->position());
-        ghostty_mouse_event_set_position(m_mouseEvent, pos);
+        logGhosttyFailure("set Ghostty mouse event position", ghostty_mouse_event_set_position(m_mouseEvent, pos));
 
         bool anyButton = event->buttons() != Qt::NoButton;
-        ghostty_mouse_encoder_setopt(m_mouseEncoder, GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED, &anyButton);
+        logGhosttyFailure(
+            "sync Ghostty mouse button state",
+            ghostty_mouse_encoder_set(m_mouseEncoder, GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED, &anyButton));
 
         encodeAndSendMouseEvent(m_mouseEncoder, m_mouseEvent, m_ptySession);
 
         if (!anyButton)
-            ghostty_mouse_encoder_reset(m_mouseEncoder);
+            logGhosttyFailure("reset Ghostty mouse encoder", ghostty_mouse_encoder_reset(m_mouseEncoder));
 
         event->accept();
         return;
@@ -5539,7 +5577,7 @@ QString TerminalWidget::selectedText() const {
     auto isRowWrapped = [&](int row) -> bool {
         GhosttyPoint wp = {.tag = GHOSTTY_POINT_TAG_SCREEN,
                            .value = {.coordinate = {.x = 0, .y = static_cast<uint32_t>(row)}}};
-        GhosttyGridRef wref = GHOSTTY_INIT_SIZED(GhosttyGridRef);
+        GhosttyGridRef wref{};
         if (ghostty_terminal_grid_ref(m_terminal, wp, &wref) != GHOSTTY_SUCCESS)
             return false;
         GhosttyRow row_ = 0;
@@ -5569,7 +5607,7 @@ QString TerminalWidget::selectedText() const {
             GhosttyPoint point = {
                 .tag = GHOSTTY_POINT_TAG_SCREEN,
                 .value = {.coordinate = {.x = static_cast<uint16_t>(col), .y = static_cast<uint32_t>(row)}}};
-            GhosttyGridRef ref = GHOSTTY_INIT_SIZED(GhosttyGridRef);
+            GhosttyGridRef ref{};
             if (ghostty_terminal_grid_ref(m_terminal, point, &ref) != GHOSTTY_SUCCESS)
                 continue;
 
@@ -5627,8 +5665,8 @@ bool TerminalWidget::canPasteClipboard() const {
     if (formats.contains(QStringLiteral("text/plain")))
         return true;
     bool events = false;
-    return m_terminal && terminalModeGet(m_terminal, GHOSTTY_MODE_PASTE_EVENTS, &events) == GHOSTTY_SUCCESS && events
-           && !formats.isEmpty();
+    return m_terminal && terminalModeGet(m_terminal, GHOSTTY_MODE_KITTY_PASTE_EVENTS, &events) == GHOSTTY_SUCCESS
+           && events && !formats.isEmpty();
 }
 
 void TerminalWidget::pasteFromClipboard() {
@@ -5805,7 +5843,7 @@ uint32_t TerminalWidget::codepointAtCell(int screenRow, int col) const {
     GhosttyPoint point = {
         .tag = GHOSTTY_POINT_TAG_SCREEN,
         .value = {.coordinate = {.x = static_cast<uint16_t>(col), .y = static_cast<uint32_t>(screenRow)}}};
-    GhosttyGridRef ref = GHOSTTY_INIT_SIZED(GhosttyGridRef);
+    GhosttyGridRef ref{};
     if (ghostty_terminal_grid_ref(m_terminal, point, &ref) != GHOSTTY_SUCCESS)
         return 0;
     uint32_t graphemes[16];
@@ -5822,7 +5860,7 @@ GhosttyCellWide TerminalWidget::cellWidthAtCell(int screenRow, int col) const {
     GhosttyPoint point = {
         .tag = GHOSTTY_POINT_TAG_SCREEN,
         .value = {.coordinate = {.x = static_cast<uint16_t>(col), .y = static_cast<uint32_t>(screenRow)}}};
-    GhosttyGridRef ref = GHOSTTY_INIT_SIZED(GhosttyGridRef);
+    GhosttyGridRef ref{};
     if (ghostty_terminal_grid_ref(m_terminal, point, &ref) != GHOSTTY_SUCCESS)
         return GHOSTTY_CELL_WIDE_NARROW;
     GhosttyCell cell = 0;
@@ -5844,7 +5882,7 @@ bool TerminalWidget::rowFlagAt(int screenRow, GhosttyRowData data) const {
 
     GhosttyPoint point = {.tag = GHOSTTY_POINT_TAG_SCREEN,
                           .value = {.coordinate = {.x = 0, .y = static_cast<uint32_t>(screenRow)}}};
-    GhosttyGridRef ref = GHOSTTY_INIT_SIZED(GhosttyGridRef);
+    GhosttyGridRef ref{};
     if (ghostty_terminal_grid_ref(m_terminal, point, &ref) != GHOSTTY_SUCCESS)
         return false;
     GhosttyRow row = 0;
@@ -5979,7 +6017,7 @@ void TerminalWidget::selectLineAt(int screenRow) {
             return false;
         GhosttyPoint point = {.tag = GHOSTTY_POINT_TAG_SCREEN,
                               .value = {.coordinate = {.x = 0, .y = static_cast<uint32_t>(row)}}};
-        GhosttyGridRef ref = GHOSTTY_INIT_SIZED(GhosttyGridRef);
+        GhosttyGridRef ref{};
         if (ghostty_terminal_grid_ref(m_terminal, point, &ref) != GHOSTTY_SUCCESS)
             return false;
         GhosttyRow row_ = 0;
@@ -5995,7 +6033,7 @@ void TerminalWidget::selectLineAt(int screenRow) {
             return false;
         GhosttyPoint point = {.tag = GHOSTTY_POINT_TAG_SCREEN,
                               .value = {.coordinate = {.x = 0, .y = static_cast<uint32_t>(row)}}};
-        GhosttyGridRef ref = GHOSTTY_INIT_SIZED(GhosttyGridRef);
+        GhosttyGridRef ref{};
         if (ghostty_terminal_grid_ref(m_terminal, point, &ref) != GHOSTTY_SUCCESS)
             return false;
         GhosttyRow row_ = 0;
@@ -6073,7 +6111,7 @@ void TerminalWidget::extendLineSelection(int screenRow) {
             return false;
         GhosttyPoint point = {.tag = GHOSTTY_POINT_TAG_SCREEN,
                               .value = {.coordinate = {.x = 0, .y = static_cast<uint32_t>(row)}}};
-        GhosttyGridRef ref = GHOSTTY_INIT_SIZED(GhosttyGridRef);
+        GhosttyGridRef ref{};
         if (ghostty_terminal_grid_ref(m_terminal, point, &ref) != GHOSTTY_SUCCESS)
             return false;
         GhosttyRow row_ = 0;
@@ -6089,7 +6127,7 @@ void TerminalWidget::extendLineSelection(int screenRow) {
             return false;
         GhosttyPoint point = {.tag = GHOSTTY_POINT_TAG_SCREEN,
                               .value = {.coordinate = {.x = 0, .y = static_cast<uint32_t>(row)}}};
-        GhosttyGridRef ref = GHOSTTY_INIT_SIZED(GhosttyGridRef);
+        GhosttyGridRef ref{};
         if (ghostty_terminal_grid_ref(m_terminal, point, &ref) != GHOSTTY_SUCCESS)
             return false;
         GhosttyRow row_ = 0;

@@ -11,6 +11,7 @@
 #include <QInputMethodQueryEvent>
 #include <QMimeData>
 #include <QPainter>
+#include <QRegularExpression>
 #include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTest>
@@ -117,6 +118,7 @@ private slots:
     void testMouseTrackingEnabledSendsSGREvents();
     void testMouseTrackingDisabledDoesNotSendEvents();
     void testMouseTrackingReleaseSendsSGR();
+    void testMouseTrackingClickStaysPressThenRelease();
     void testMouseTrackingWheelSendsSGR();
 
     void testCellInSelectionSameRow();
@@ -540,10 +542,15 @@ int lastColorfulColumn(const QImage &image, const QRect &rect) {
 } // namespace
 
 void TestTerminalWidget::testBundledEngineBuild() {
+    // The headers and the library are bundled as one set. A release build
+    // reports exactly the header version, without a "-dev+hash" suffix.
+    QCOMPARE(QByteArray(GHOSTTY_VT_VERSION), QByteArray("1.1.0"));
+    QCOMPARE(QByteArray(ghostty_version()), QByteArray(GHOSTTY_VT_VERSION));
+
     GhosttyString version{};
     QCOMPARE(ghostty_build_info(GHOSTTY_BUILD_INFO_VERSION_STRING, &version), GHOSTTY_SUCCESS);
     QCOMPARE(QByteArray(reinterpret_cast<const char *>(version.ptr), static_cast<qsizetype>(version.len)),
-             QByteArray("0.1.0-dev+83fb95624"));
+             QByteArray(GHOSTTY_VT_VERSION));
 
     GhosttyOptimizeMode optimize{};
     QCOMPARE(ghostty_build_info(GHOSTTY_BUILD_INFO_OPTIMIZE, &optimize), GHOSTTY_SUCCESS);
@@ -2780,6 +2787,67 @@ void TestTerminalWidget::testMouseTrackingReleaseSendsSGR() {
     QVERIFY2(output.endsWith('m'), qPrintable("SGR release: expected trailing m, got: " + output.toHex()));
 }
 
+void TestTerminalWidget::testMouseTrackingClickStaysPressThenRelease() {
+    CountingTerminalWidget widget;
+    widget.resize(800, 600);
+    QVERIFY(widget.initialize());
+
+    auto *session = widget.findChild<PtySession *>();
+    QVERIFY(session);
+
+    QSignalSpy spy(session, &PtySession::dataWritten);
+    QVERIFY(spy.isValid());
+
+    // Any-event tracking, so a motion report would be sent if one were due.
+    const int flushCountBefore = widget.debugPtyFlushCount();
+    QMetaObject::invokeMethod(&widget, "onPtyDataReceived", Qt::DirectConnection,
+                              Q_ARG(QByteArray, QByteArray("\033[?1003h\033[?1006h")));
+    waitForNextPtyFlush(widget, flushCountBefore);
+    QApplication::processEvents();
+    spy.clear();
+
+    const QFontMetrics fm(widget.terminalFont());
+    const int cellWidth = fm.horizontalAdvance(QLatin1Char('M'));
+    const int cellHeight = fm.height();
+    QVERIFY(cellWidth > 8 && cellHeight > 8);
+    const QPointF cellCenter(cellWidth * 2 + cellWidth / 2, cellHeight * 3 + cellHeight / 2);
+    const QPointF jittered = cellCenter + QPointF(cellWidth / 6, cellHeight / 6);
+
+    // Pointer jitter inside the pressed cell must not put a motion report
+    // between the press and the release: programs read a click as a
+    // back-to-back press/release pair.
+    QMouseEvent pressEvent(QEvent::MouseButtonPress, cellCenter, cellCenter, Qt::LeftButton, Qt::LeftButton,
+                           Qt::NoModifier);
+    QApplication::sendEvent(&widget, &pressEvent);
+    QMouseEvent jitterEvent(QEvent::MouseMove, jittered, jittered, Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(&widget, &jitterEvent);
+    QMouseEvent releaseEvent(QEvent::MouseButtonRelease, jittered, jittered, Qt::LeftButton, Qt::NoButton,
+                             Qt::NoModifier);
+    QApplication::sendEvent(&widget, &releaseEvent);
+
+    const QByteArray click = collectedPtyOutput(spy);
+    const QRegularExpression clickPattern("^\\x1b\\[<0;(\\d+);(\\d+)M\\x1b\\[<0;\\1;\\2m$");
+    const QRegularExpressionMatch clickMatch = clickPattern.match(click);
+    QVERIFY2(clickMatch.hasMatch(),
+             qPrintable("SGR click: expected only a press then a release, got: " + click.toHex()));
+    spy.clear();
+
+    // Control: motion that reaches the next cell is still reported. The code
+    // carries the motion bit (32); the button bits differ between "no button
+    // held" (3) and "left held" (0).
+    const QPointF nextCell = cellCenter + QPointF(cellWidth, 0);
+    QMouseEvent crossCellEvent(QEvent::MouseMove, nextCell, nextCell, Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(&widget, &crossCellEvent);
+
+    const QByteArray motion = collectedPtyOutput(spy);
+    const QRegularExpression motionPattern("^\\x1b\\[<(\\d+);(\\d+);(\\d+)M$");
+    const QRegularExpressionMatch motionMatch = motionPattern.match(motion);
+    QVERIFY2(motionMatch.hasMatch() && (motionMatch.captured(1).toInt() & 32),
+             qPrintable("SGR motion: expected one motion report for the next cell, got: " + motion.toHex()));
+    QCOMPARE(motionMatch.captured(2).toInt(), clickMatch.captured(1).toInt() + 1);
+    QCOMPARE(motionMatch.captured(3).toInt(), clickMatch.captured(2).toInt());
+}
+
 void TestTerminalWidget::testMouseTrackingWheelSendsSGR() {
     CountingTerminalWidget widget;
     widget.resize(800, 600);
@@ -3944,7 +4012,7 @@ void TestTerminalWidget::testViewportScrollStateAndAbsoluteScroll() {
     QVERIFY(middleOffset > 0);
     widget.scrollViewportToOffset(middleOffset);
     QTRY_COMPARE(widget.viewportScrollState().offset, middleOffset);
-    QCOMPARE(widget.debugLastScrollViewportTag(), GHOSTTY_SCROLL_VIEWPORT_ROW);
+    QCOMPARE(widget.debugLastScrollViewportTag(), GHOSTTY_TERMINAL_SCROLL_VIEWPORT_ROW);
 
     widget.scrollViewportToOffset(widget.viewportScrollState().maximumOffset());
     QTRY_COMPARE(widget.viewportScrollState().offset, bottomState.maximumOffset());
@@ -4735,7 +4803,7 @@ void TestTerminalWidget::testClipboardWritePreservesMimeAndEmptyData() {
         contents[i] = {{reinterpret_cast<const uint8_t *>(mimeNames[i].constData()), size_t(mimeNames[i].size())},
                        {reinterpret_cast<const uint8_t *>(bytes[i].constData()), size_t(bytes[i].size())}};
     }
-    GhosttyClipboardWrite request = GHOSTTY_INIT_SIZED(GhosttyClipboardWrite);
+    GhosttyClipboardWrite request{};
     request.contents = contents;
     request.contents_len = 3;
     int replies = 0;
@@ -4855,7 +4923,7 @@ void TestTerminalWidget::testClipboardOwnerReplacement() {
     const QByteArray plain("text/plain"), html("text/html");
     const GhosttyString names[] = {{reinterpret_cast<const uint8_t *>(plain.constData()), size_t(plain.size())},
                                    {reinterpret_cast<const uint8_t *>(html.constData()), size_t(html.size())}};
-    GhosttyClipboardRead request = GHOSTTY_INIT_SIZED(GhosttyClipboardRead);
+    GhosttyClipboardRead request{};
     request.mimes = names;
     request.mimes_len = 2;
     struct Answer {
@@ -4917,7 +4985,7 @@ void TestTerminalWidget::testClipboardReadBounds() {
     GhosttyString wanted{reinterpret_cast<const uint8_t *>(name.constData()), size_t(name.size())};
     if (fault == 3)
         wanted.len = 257;
-    GhosttyClipboardRead request = GHOSTTY_INIT_SIZED(GhosttyClipboardRead);
+    GhosttyClipboardRead request{};
     request.mimes = fault == 1 ? nullptr : &wanted;
     request.mimes_len = fault == 2 ? 129 : 1;
     request.granted = true;
@@ -4959,7 +5027,7 @@ void TestTerminalWidget::testClipboardWriteBounds() {
         content.data.ptr = nullptr;
     if (fault == 2)
         content.data.len = 64 * 1024 * 1024 + 1;
-    GhosttyClipboardWrite request = GHOSTTY_INIT_SIZED(GhosttyClipboardWrite);
+    GhosttyClipboardWrite request{};
     request.contents = &content;
     request.contents_len = fault == 3 ? 129 : 1;
     GhosttyClipboardWriteResult result = GHOSTTY_CLIPBOARD_WRITE_RESULT_SUCCESS;
