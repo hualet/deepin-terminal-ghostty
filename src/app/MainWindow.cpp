@@ -3,6 +3,7 @@
 #include "AppSettings.h"
 #include "ApplicationMetadata.h"
 #include "OverviewTransition.h"
+#include "PanelMotion.h"
 #include "SessionManager.h"
 #include "SessionSnapshot.h"
 #include "SettingsDialog.h"
@@ -52,6 +53,7 @@
 #include <QStackedWidget>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <QVariantAnimation>
 
 #include <algorithm>
 
@@ -62,6 +64,10 @@ constexpr int kOverviewExitAnimationMs = 200;
 constexpr int kVerticalTitlebarHeight = 40;
 constexpr int kSidebarMinWidth = 150;
 constexpr int kSidebarDefaultWidth = 300;
+// Share of the eased progress of a sidebar fold at which the faded-out tab
+// list switches between title rows and tiles. Up to there the list fades out
+// in its old shape, while the sidebar still has the width that shape needs.
+constexpr qreal kSidebarSwitchProgress = 0.5;
 
 // DTK paints a checked icon button's glyph in the highlighted-text color,
 // meant for a highlight background that a flat button never draws. Keep the
@@ -1203,7 +1209,8 @@ void MainWindow::rebuildCentralLayout() {
                                                                              palette.color(QPalette::WindowText)));
             m_mainSplitter->setObjectName(QStringLiteral("verticalTabsSplitter"));
             connect(m_mainSplitter, &QSplitter::splitterMoved, this, [this](int, int) {
-                if (m_sidebarCollapsed || !m_verticalSidebar)
+                // A fold overrides the handle until it has finished.
+                if (m_sidebarCollapsed || !m_verticalSidebar || m_sidebarTransition)
                     return;
                 m_sidebarExpandedWidth = m_verticalSidebar->width();
                 AppSettings::instance()->saveSidebarWidth(m_sidebarExpandedWidth);
@@ -1273,15 +1280,72 @@ void MainWindow::applySidebarWidth() {
     // which would otherwise stop the sidebar from shrinking to the rail.
     m_verticalSidebar->setMinimumWidth(0);
     m_verticalSidebar->setMaximumWidth(width());
-    const int sidebarWidth = m_sidebarCollapsed ? m_verticalSidebar->collapsedWidth() : expandedSidebarWidth();
-    m_mainSplitter->setSizes({sidebarWidth, qMax(0, width() - sidebarWidth)});
+    setSidebarSplitterWidth(m_sidebarCollapsed ? m_verticalSidebar->collapsedWidth() : expandedSidebarWidth());
     updateSidebarWidthLimits();
+}
+
+void MainWindow::setSidebarSplitterWidth(int sidebarWidth) {
+    m_mainSplitter->setSizes(
+        {sidebarWidth, qMax(0, m_mainSplitter->width() - m_mainSplitter->handleWidth() - sidebarWidth)});
+}
+
+void MainWindow::animateSidebarWidth(bool collapsed) {
+    VerticalTabSidebar *sidebar = m_verticalSidebar;
+    const bool switches = sidebar->isCollapsed() != collapsed;
+    const int startWidth = sidebar->width();
+    const int endWidth = collapsed ? sidebar->collapsedWidth() : expandedSidebarWidth();
+    const qreal startOpacity = sidebar->transitionOpacity();
+
+    // Widen the limits first, as applySidebarWidth() does.
+    sidebar->setMinimumWidth(0);
+    sidebar->setMaximumWidth(width());
+
+    auto *animation = new QVariantAnimation(this);
+    animation->setObjectName(QStringLiteral("sidebarTransition"));
+    animation->setDuration(kPanelMotionDurationMs);
+    animation->setEasingCurve(kPanelMotionCurve);
+    animation->setStartValue(0.0);
+    animation->setEndValue(1.0);
+    connect(animation, &QVariantAnimation::valueChanged, this,
+            [this, collapsed, switches, startWidth, endWidth, startOpacity](const QVariant &value) {
+                const qreal progress = value.toReal();
+                setSidebarSplitterWidth(qRound(startWidth + progress * (endWidth - startWidth)));
+
+                if (!switches) {
+                    // Toggled back before the old list had faded out: bring the list straight back.
+                    m_verticalSidebar->setTransitionOpacity(
+                        startOpacity + (1.0 - startOpacity) * qMin(1.0, progress / kSidebarSwitchProgress));
+                    return;
+                }
+
+                if (progress < kSidebarSwitchProgress) {
+                    m_verticalSidebar->setTransitionOpacity(1.0 - progress / kSidebarSwitchProgress);
+                    return;
+                }
+                // The list is invisible here: this is where rows become tiles or the other way round.
+                m_verticalSidebar->setCollapsed(collapsed);
+                m_verticalSidebar->setTransitionOpacity((progress - kSidebarSwitchProgress)
+                                                        / (1.0 - kSidebarSwitchProgress));
+            });
+    connect(animation, &QAbstractAnimation::finished, this, [this, collapsed, animation]() {
+        if (m_sidebarTransition == animation)
+            m_sidebarTransition = nullptr;
+        // Land on the same state as a switch without the fold.
+        m_verticalSidebar->setCollapsed(collapsed);
+        m_verticalSidebar->setTransitionOpacity(1.0);
+        applySidebarWidth();
+    });
+    m_sidebarTransition = animation;
+    animation->start(QAbstractAnimation::DeleteWhenStopped);
 }
 
 void MainWindow::setSidebarCollapsed(bool collapsed) {
     if (m_sidebarCollapsed == collapsed)
         return;
 
+    // A running fold set out from the width the sidebar had when it was last
+    // expanded; folding again from a half-folded width would lose that one.
+    const bool folding = m_sidebarTransition != nullptr;
     m_sidebarCollapsed = collapsed;
 
     // The toggle is checked while the sidebar is expanded.
@@ -1293,12 +1357,22 @@ void MainWindow::setSidebarCollapsed(bool collapsed) {
         return;
 
     // Expanding gives back the width the sidebar had before it was collapsed.
-    if (collapsed && m_verticalSidebar->isVisible()) {
+    if (collapsed && !folding && m_verticalSidebar->isVisible()) {
         m_sidebarExpandedWidth = m_verticalSidebar->width();
         AppSettings::instance()->saveSidebarWidth(m_sidebarExpandedWidth);
     }
-    m_verticalSidebar->setCollapsed(collapsed);
-    applySidebarWidth();
+
+    if (m_sidebarTransition) {
+        m_sidebarTransition->stop();
+        m_verticalSidebar->setTransitionOpacity(1.0);
+    }
+    // With nothing on screen to see it move, the sidebar switches at once.
+    if (!m_verticalSidebar->isVisible()) {
+        m_verticalSidebar->setCollapsed(collapsed);
+        applySidebarWidth();
+        return;
+    }
+    animateSidebarWidth(collapsed);
 }
 
 void MainWindow::updateTitlebarPresentation() {

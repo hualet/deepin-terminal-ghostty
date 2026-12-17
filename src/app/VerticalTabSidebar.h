@@ -11,6 +11,7 @@
 class QVBoxLayout;
 class QLabel;
 class QPushButton;
+class QScrollArea;
 class QEvent;
 
 class VerticalTabSidebar;
@@ -56,6 +57,11 @@ public:
 
     void setOpacity(qreal opacity);
 
+    // Opacity of the tab list while the sidebar changes its width. Faded, the
+    // list can switch between title rows and tiles out of sight.
+    void setTransitionOpacity(qreal opacity);
+    qreal transitionOpacity() const;
+
     // Collapsed shows only the tab icons; panes, titles and close buttons
     // are hidden until the sidebar is expanded again.
     void setCollapsed(bool collapsed);
@@ -98,6 +104,7 @@ private:
     void clearDragProxy();
 
     QList<TabItem> m_items;
+    QScrollArea *m_scrollArea = nullptr;
     QVBoxLayout *m_layout = nullptr;
     QPushButton *m_addTabButton = nullptr;
     QPointer<QLabel> m_dragProxy;

@@ -276,13 +276,15 @@ const TermPane::PaneInfo *tabBadgePane(const QList<TermPane::PaneInfo> &panes) {
 }
 
 // A collapsed tab shows its badge on the icon-only tab button, which has no
-// layout: the badge is centered and the status dot pinned to its corner.
+// layout. The badge keeps the place it has in the expanded title row, so it
+// does not slide while the sidebar folds into the rail; there the tile is as
+// wide as the badge. The status dot is pinned to its corner.
 void positionCollapsedBadge(QWidget *button) {
     auto *badge = button->findChild<QLabel *>(QStringLiteral("verticalTabBadge"), Qt::FindDirectChildrenOnly);
     if (!badge)
         return;
 
-    badge->move((button->width() - badge->width()) / 2, (button->height() - badge->height()) / 2);
+    badge->move(0, (button->height() - badge->height()) / 2);
 
     auto *dot = badge->findChild<QLabel *>(QStringLiteral("commandStatusDot"), Qt::FindDirectChildrenOnly);
     if (!dot)
@@ -443,6 +445,7 @@ VerticalTabSidebar::VerticalTabSidebar(QWidget *parent) : QWidget(parent) {
     scrollArea->setFrameShape(QFrame::NoFrame);
     scrollArea->setWidgetResizable(true);
     scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_scrollArea = scrollArea;
 
     auto *content = new QWidget(scrollArea);
     content->setObjectName(QStringLiteral("verticalTabSidebarContent"));
@@ -1236,6 +1239,29 @@ void VerticalTabSidebar::setOpacity(qreal opacity) {
     m_opacity = opacity;
     setAttribute(Qt::WA_TranslucentBackground, m_opacity < 1.0);
     update();
+}
+
+void VerticalTabSidebar::setTransitionOpacity(qreal opacity) {
+    opacity = qBound(0.0, opacity, 1.0);
+    if (opacity >= 1.0) {
+        // The effect repaints the whole list through a pixmap, so it stays
+        // installed only while a transition runs.
+        if (m_scrollArea->graphicsEffect())
+            m_scrollArea->setGraphicsEffect(nullptr);
+        return;
+    }
+
+    auto *effect = qobject_cast<QGraphicsOpacityEffect *>(m_scrollArea->graphicsEffect());
+    if (!effect) {
+        effect = new QGraphicsOpacityEffect(m_scrollArea);
+        m_scrollArea->setGraphicsEffect(effect);
+    }
+    effect->setOpacity(opacity);
+}
+
+qreal VerticalTabSidebar::transitionOpacity() const {
+    auto *effect = qobject_cast<QGraphicsOpacityEffect *>(m_scrollArea->graphicsEffect());
+    return effect ? effect->opacity() : 1.0;
 }
 
 void VerticalTabSidebar::setCollapsed(bool collapsed) {

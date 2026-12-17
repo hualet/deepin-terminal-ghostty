@@ -16,6 +16,7 @@
 #include <optional>
 
 class QShortcut;
+class QVariantAnimation;
 class SettingsDialog;
 class QAction;
 class QActionGroup;
@@ -107,6 +108,8 @@ private:
     void refreshSidebar();
     void setVerticalTabsEnabled(bool enabled);
     void setSidebarCollapsed(bool collapsed);
+    void animateSidebarWidth(bool collapsed);
+    void setSidebarSplitterWidth(int sidebarWidth);
     void applySidebarWidth();
     void updateSidebarWidthLimits();
     int expandedSidebarWidth() const;
@@ -159,6 +162,7 @@ private:
     bool m_verticalTabsEnabled = false;
     bool m_sidebarCollapsed = false;
     int m_sidebarExpandedWidth = 0;
+    QPointer<QVariantAnimation> m_sidebarTransition;
     QPointer<DIconButton> m_sidebarToggleButton;
     int m_titlebarDefaultHeight = 0;
     int m_nextTabId = 1;

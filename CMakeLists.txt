@@ -277,6 +277,10 @@ target_link_libraries(deepin-terminal-ghostty PRIVATE
   Dtk6::Gui
 )
 
+target_include_directories(deepin-terminal-ghostty PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/app
+)
+
 add_dependencies(deepin-terminal-ghostty ghostty-vt-stage ghostty-headers-stage)
 add_dependencies(deepin-terminal-ghostty app_translations)
 

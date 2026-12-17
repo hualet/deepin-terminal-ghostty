@@ -1,5 +1,6 @@
 #include "RemoteManagementPanel.h"
 
+#include "PanelMotion.h"
 #include "ServerConfigManager.h"
 #include "ServerConfigOptDlg.h"
 #include "ServerListItem.h"
@@ -127,8 +128,8 @@ void RemoteManagementPanel::animateShow() {
     if (m_hideAnim)
         m_hideAnim->stop();
     m_showAnim = new QPropertyAnimation(this, "geometry", this);
-    m_showAnim->setDuration(250);
-    m_showAnim->setEasingCurve(QEasingCurve::OutQuad);
+    m_showAnim->setDuration(kPanelMotionDurationMs);
+    m_showAnim->setEasingCurve(kPanelMotionCurve);
     m_showAnim->setStartValue(QRect(hostRect.width(), 0, kPanelWidth, panelHeight));
     m_showAnim->setEndValue(QRect(hostRect.width() - kPanelWidth, 0, kPanelWidth, panelHeight));
     m_showAnim->start(QAbstractAnimation::DeleteWhenStopped);
@@ -146,8 +147,8 @@ void RemoteManagementPanel::animateHide() {
     if (m_showAnim)
         m_showAnim->stop();
     m_hideAnim = new QPropertyAnimation(this, "geometry", this);
-    m_hideAnim->setDuration(250);
-    m_hideAnim->setEasingCurve(QEasingCurve::OutQuad);
+    m_hideAnim->setDuration(kPanelMotionDurationMs);
+    m_hideAnim->setEasingCurve(kPanelMotionCurve);
     m_hideAnim->setStartValue(QRect(hostRect.width() - kPanelWidth, 0, kPanelWidth, panelHeight));
     m_hideAnim->setEndValue(QRect(hostRect.width(), 0, kPanelWidth, panelHeight));
     connect(m_hideAnim, &QPropertyAnimation::finished, this, [this]() {

@@ -29,6 +29,7 @@
 #include <DSettingsOption>
 #include <DTabBar>
 #include <DTitlebar>
+#include <QAbstractAnimation>
 #include <QAbstractButton>
 #include <QAccessible>
 #include <QAction>
@@ -36,6 +37,7 @@
 #include <QClipboard>
 #include <QDBusConnection>
 #include <QDir>
+#include <QEasingCurve>
 #include <QFile>
 #include <QIcon>
 #include <QImage>
@@ -62,6 +64,7 @@
 #include <QTimer>
 #include <QToolButton>
 #include <QTranslator>
+#include <QVariantAnimation>
 
 #include <algorithm>
 
@@ -150,6 +153,7 @@ private slots:
     void testVerticalSidebarBadgeTintFollowsCurrentTab();
     void testSidebarToggleFollowsDtkTitlebarDesign();
     void testSidebarCollapseShrinksToIconRailAndRestoresWidth();
+    void testSidebarFoldsWithTheMotionOfTheRemotePanel();
     void testSidebarCollapsedTileKeepsStatusAndActivatesTab();
     void testSidebarCollapsedStateSurvivesModeSwitchAndRestart();
     void testSidebarCollapsedTabsStillDragToReorder();
@@ -307,6 +311,30 @@ DTitlebar *titlebar(MainWindow &window) {
 DIconButton *sidebarToggle(MainWindow &window) {
     auto *tb = titlebar(window);
     return tb ? tb->findChild<DIconButton *>(QStringLiteral("sidebarToggleButton")) : nullptr;
+}
+
+// The fold of the sidebar that has not finished yet, or nullptr. A finished
+// fold stays a child of the window until the event loop runs again.
+QVariantAnimation *runningSidebarFold(MainWindow &window) {
+    for (auto *animation : window.findChildren<QVariantAnimation *>(QStringLiteral("sidebarTransition"))) {
+        if (animation->state() != QAbstractAnimation::Stopped)
+            return animation;
+    }
+    return nullptr;
+}
+
+bool sidebarFoldFinished(MainWindow &window) {
+    return !runningSidebarFold(window);
+}
+
+// Clicks the sidebar toggle and returns the fold it starts, paused so that a
+// test can step through it without depending on timing.
+QVariantAnimation *startPausedFold(QWidget *toggle, MainWindow &window) {
+    QTest::mouseClick(toggle, Qt::LeftButton);
+    auto *animation = runningSidebarFold(window);
+    if (animation)
+        animation->pause();
+    return animation;
 }
 
 QAction *findMenuActionByText(QMenu *menu, const QString &text) {
@@ -2324,12 +2352,13 @@ void TestMainWindow::testSidebarToggleFollowsDtkTitlebarDesign() {
 
     QTest::mouseClick(toggle, Qt::LeftButton);
     QVERIFY(!toggle->isChecked());
-    QVERIFY(sidebar(window)->isCollapsed());
+    // The tab list switches to tiles halfway through the fold, once faded out.
+    QTRY_VERIFY(sidebar(window)->isCollapsed());
     QTRY_VERIFY(glyphContrast(toggle) > 64);
 
     QTest::mouseClick(toggle, Qt::LeftButton);
     QVERIFY(toggle->isChecked());
-    QVERIFY(!sidebar(window)->isCollapsed());
+    QTRY_VERIFY(!sidebar(window)->isCollapsed());
     QTRY_VERIFY(glyphContrast(toggle) > 64);
 }
 
@@ -2360,9 +2389,11 @@ void TestMainWindow::testSidebarCollapseShrinksToIconRailAndRestoresWidth() {
     QTRY_COMPARE(verticalSidebar->width(), 260);
 
     QTest::mouseClick(toggle, Qt::LeftButton);
-    QVERIFY(verticalSidebar->isCollapsed());
+    QTRY_VERIFY(verticalSidebar->isCollapsed());
     QCOMPARE(verticalSidebar->collapsedWidth(), 56);
     QTRY_COMPARE(verticalSidebar->width(), verticalSidebar->collapsedWidth());
+    // The width reaches the rail just before the fold has finished.
+    QTRY_VERIFY(sidebarFoldFinished(window));
     QCOMPARE(verticalSidebar->minimumWidth(), verticalSidebar->collapsedWidth());
     QCOMPARE(verticalSidebar->maximumWidth(), verticalSidebar->collapsedWidth());
     // The splitter gives the sidebar the width of a tile and nothing more:
@@ -2422,8 +2453,9 @@ void TestMainWindow::testSidebarCollapseShrinksToIconRailAndRestoresWidth() {
 
     // Expanding hands back the width the sidebar had before.
     QTest::mouseClick(toggle, Qt::LeftButton);
-    QVERIFY(!verticalSidebar->isCollapsed());
+    QTRY_VERIFY(!verticalSidebar->isCollapsed());
     QTRY_COMPARE(verticalSidebar->width(), 260);
+    QTRY_VERIFY(sidebarFoldFinished(window));
     QCOMPARE(verticalSidebar->minimumWidth(), 150);
     QTRY_VERIFY(verticalSidebar->findChildren<QAbstractButton *>(QStringLiteral("verticalPaneButton")).size() >= 2);
     QTRY_VERIFY([&]() {
@@ -2449,6 +2481,128 @@ void TestMainWindow::testSidebarCollapseShrinksToIconRailAndRestoresWidth() {
         QVERIFY(verticalSidebar->grab().save(outputDir + "/sidebar-expanded.png"));
         QVERIFY(toggle->grab().save(outputDir + "/sidebar-toggle-checked.png"));
     }
+}
+
+void TestMainWindow::testSidebarFoldsWithTheMotionOfTheRemotePanel() {
+    AppSettings::instance()->setVerticalTabsEnabled(true);
+
+    MainWindow window;
+    window.resize(960, 600);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+    auto *verticalSidebar = sidebar(window);
+    QVERIFY(verticalSidebar);
+    auto *splitter = window.findChild<QSplitter *>(QStringLiteral("verticalTabsSplitter"));
+    QVERIFY(splitter);
+    auto *stack = window.findChild<QStackedWidget *>();
+    QVERIFY(stack);
+    auto *toggle = sidebarToggle(window);
+    QVERIFY(toggle);
+    QVERIFY(QMetaObject::invokeMethod(&window, "onTabAddRequested", Qt::DirectConnection));
+    QVERIFY(waitForTabCount(tabBar(window), 2));
+
+    splitter->setSizes({260, splitter->width() - 260});
+    QTRY_COMPARE(verticalSidebar->width(), 260);
+    const int expandedWidth = 260;
+    const int railWidth = verticalSidebar->collapsedWidth();
+
+    // The reference: how the remote management panel slides in.
+    auto *remoteAction = window.findChild<QAction *>(QStringLiteral("remoteManagementAction"));
+    QVERIFY(remoteAction);
+    remoteAction->trigger();
+    auto *remotePanel = window.findChild<RemoteManagementPanel *>();
+    QVERIFY(remotePanel);
+    auto *remoteMotion = remotePanel->findChild<QVariantAnimation *>();
+    QVERIFY(remoteMotion);
+    const QEasingCurve remoteCurve = remoteMotion->easingCurve();
+    const int remoteDuration = remoteMotion->duration();
+    remotePanel->hidePanel();
+    QTRY_VERIFY(!remotePanel->isVisible());
+
+    // Folded: stepped through in time order, the width follows the curve of
+    // the panel and the terminals take back exactly what the sidebar gives
+    // up. The list fades out in its old shape and is switched only once it
+    // is invisible.
+    QPointer<QVariantAnimation> fold = startPausedFold(toggle, window);
+    QVERIFY(fold);
+    QCOMPARE(fold->duration(), remoteDuration);
+    QCOMPARE(fold->easingCurve().type(), remoteCurve.type());
+
+    const qreal switchShare = 0.5;
+    for (const int ms : {remoteDuration / 5, remoteDuration / 2, 4 * remoteDuration / 5}) {
+        fold->setCurrentTime(ms);
+        const qreal progress = remoteCurve.valueForProgress(qreal(ms) / remoteDuration);
+        QCOMPARE(verticalSidebar->width(), qRound(expandedWidth + progress * (railWidth - expandedWidth)));
+        QCOMPARE(splitter->sizes().constFirst(), verticalSidebar->width());
+        QCOMPARE(stack->mapTo(splitter, QPoint(0, 0)).x(), splitter->handleWidth() + verticalSidebar->width());
+
+        const bool tiles = progress >= switchShare;
+        QCOMPARE(verticalSidebar->isCollapsed(), tiles);
+        const qreal expectedOpacity =
+            tiles ? (progress - switchShare) / (1.0 - switchShare) : 1.0 - progress / switchShare;
+        QVERIFY(qAbs(verticalSidebar->transitionOpacity() - expectedOpacity) < 0.001);
+
+        // Halfway through its time, the fold has already covered three
+        // quarters of the way, which is what sets the curve apart from a
+        // linear one.
+        if (ms == remoteDuration / 2)
+            QCOMPARE(verticalSidebar->width(), expandedWidth - 3 * (expandedWidth - railWidth) / 4);
+    }
+
+    fold->resume();
+    QTRY_COMPARE(verticalSidebar->width(), railWidth);
+    QTRY_VERIFY(fold.isNull());
+    QCOMPARE(verticalSidebar->minimumWidth(), railWidth);
+    QCOMPARE(verticalSidebar->maximumWidth(), railWidth);
+    QCOMPARE(splitter->sizes().constFirst(), railWidth);
+    // Fading leaves nothing behind.
+    QCOMPARE(verticalSidebar->transitionOpacity(), 1.0);
+    auto *tabList = verticalSidebar->findChild<QScrollArea *>(QStringLiteral("verticalTabSidebarScrollArea"));
+    QVERIFY(tabList && !tabList->graphicsEffect());
+
+    // Unfolded the same way, back to the width the sidebar had before.
+    fold = startPausedFold(toggle, window);
+    QVERIFY(fold);
+    fold->setCurrentTime(remoteDuration / 2);
+    QVERIFY(!verticalSidebar->isCollapsed());
+    QCOMPARE(verticalSidebar->width(), railWidth + 3 * (expandedWidth - railWidth) / 4);
+    fold->resume();
+    QTRY_COMPARE(verticalSidebar->width(), expandedWidth);
+    QTRY_VERIFY(fold.isNull());
+    QCOMPARE(verticalSidebar->minimumWidth(), 150);
+    QCOMPARE(verticalSidebar->transitionOpacity(), 1.0);
+
+    // Toggled back halfway through a fold, the sidebar still returns to the
+    // width it had before the fold, not to the half-folded width.
+    fold = startPausedFold(toggle, window);
+    QVERIFY(fold);
+    fold->setCurrentTime(remoteDuration / 2);
+    QVERIFY(verticalSidebar->isCollapsed());
+    fold = startPausedFold(toggle, window);
+    QVERIFY(fold);
+    fold->resume();
+    QTRY_COMPARE(verticalSidebar->width(), expandedWidth);
+    QTRY_VERIFY(fold.isNull());
+    QCOMPARE(verticalSidebar->transitionOpacity(), 1.0);
+
+    // Toggled back before the list had faded out, the list comes straight
+    // back instead of being faded in from nothing.
+    fold = startPausedFold(toggle, window);
+    QVERIFY(fold);
+    fold->setCurrentTime(remoteDuration / 10);
+    QVERIFY(!verticalSidebar->isCollapsed());
+    const qreal faded = verticalSidebar->transitionOpacity();
+    QVERIFY(faded > 0.0 && faded < 1.0);
+    fold = startPausedFold(toggle, window);
+    QVERIFY(fold);
+    fold->setCurrentTime(remoteDuration / 10);
+    QVERIFY(!verticalSidebar->isCollapsed());
+    QVERIFY(verticalSidebar->transitionOpacity() > faded);
+    fold->resume();
+    QTRY_COMPARE(verticalSidebar->width(), expandedWidth);
+    QTRY_VERIFY(fold.isNull());
+    QCOMPARE(verticalSidebar->transitionOpacity(), 1.0);
 }
 
 void TestMainWindow::testSidebarCollapsedTileKeepsStatusAndActivatesTab() {
